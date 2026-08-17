@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Media Inbox Sync · 流水线工作台</title>
+  <!--
+    设计方向 3：流水线工作台（1440 × 900）
+
+    ASSUMPTIONS
+    1. 这是一版交互与信息架构原型，不代表已经完成的生产功能；导入过程由前端定时器模拟。
+    2. 默认面向熟悉 Obsidian、但不一定懂 API / Cookie / 字幕格式的中文用户。
+    3. 手动链接导入仍是 P0；批量导入、账号历史同步只做入口，不假装已经可用。
+    4. B站、小宇宙、YouTube 与网页能力来自 product-facts.md；界面不展示未经验证的数量、成功率或用量。
+    5. 示例标题和逐字稿明确标注为“演示内容”，不伪装成真实抓取结果。
+    6. 产品没有正式品牌资产，因此本方向只使用文字识别，不伪造第三方平台 logo。
+
+    FORM REASONING
+    - 叙事角色：这是“加工现场”，不是数据看板。
+    - 观众距离：桌面端约 60–80 cm，三栏需要同时可扫读，因此正文保持 13–15px。
+    - 视觉温度：冷静、编辑感、可信赖；暖灰底 + 单一深青强调色。
+    - 容量估算：左侧来源、中间逐字稿、右侧知识笔记各承担一种对象，避免一张巨型表单。
+    - 视觉母题：内容沿一条“收件轨道”从来源穿过逐字稿，最后落成 Vault 内的知识笔记。
+  -->
+  <style>
+    :root {
+      --paper: #f5f3ee;
+      --surface: #fbfaf7;
+      --surface-2: #efede7;
+      --ink: #1e2524;
+      --muted: #68716e;
+      --faint: #929996;
+      --line: #d9d7d0;
+      --line-strong: #c8c6be;
+      --accent: #24645d;
+      --accent-soft: #dbe9e6;
+      --accent-ink: #164940;
+      --danger: #a3463f;
+      --sidebar: #202725;
+      --sidebar-muted: #aab4b0;
+      --shadow: 0 18px 55px rgba(32, 39, 37, .12);
+      --radius: 10px;
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 1120px;
+      min-height: 100vh;
+      overflow: hidden;
+      background: #deddd8;
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea { font: inherit; }
+    button { color: inherit; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .app {
+      width: min(1440px, 100vw);
+      height: min(900px, 100vh);
+      margin: auto;
+      display: grid;
+      grid-template-columns: 242px 1fr;
+      overflow: hidden;
+      background: var(--paper);
+      box-shadow: var(--shadow);
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 22px 14px 14px;
+      color: #f3f5f4;
+      background: var(--sidebar);
+    }
+    .brand {
+      display: flex;
+      gap: 11px;
+      align-items: center;
+      padding: 0 8px 22px;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #6f817b;
+      border-radius: 7px;
+      color: #cfe5df;
+      font: 600 14px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .brand-name { font-weight: 650; font-size: 14px; letter-spacing: .01em; }
+    .brand-caption { margin-top: 2px; color: var(--sidebar-muted); font-size: 11px; }
+
+    .new-import {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid rgba(213, 235, 228, .6);
+      border-radius: 8px;
+      background: #dbe9e6;
+      color: #183d38;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .new-import:hover { background: #edf6f3; }
+
+    .side-label {
+      margin: 24px 9px 8px;
+      color: #8d9995;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .recent-list { display: grid; gap: 3px; }
+    .recent-item {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 4px 1fr;
+      gap: 10px;
+      padding: 10px 9px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: #d8dddb;
+      text-align: left;
+      cursor: pointer;
+    }
+    .recent-item:hover, .recent-item.active { background: #2c3532; }
+    .recent-item.active { color: white; }
+    .recent-bar { width: 3px; border-radius: 2px; background: #6c7c77; }
+    .recent-item.active .recent-bar { background: #8fc4b9; }
+    .recent-platform { display: block; color: var(--sidebar-muted); font-size: 11px; margin-bottom: 4px; }
+    .recent-title {
+      display: -webkit-box;
+      overflow: hidden;
+      font-size: 12px;
+      line-height: 1.45;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    .recent-empty { padding: 10px 13px; color: #7f8b87; font-size: 11px; line-height: 1.5; }
+    .sidebar-spacer { flex: 1; }
+    .sidebar-footer { display: grid; gap: 4px; border-top: 1px solid #39423f; padding-top: 10px; }
+    .side-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 9px 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: #c7cfcc;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .side-link:hover { background: #2c3532; color: white; }
+    .health-dot { width: 7px; height: 7px; border-radius: 50%; background: #8fc4b9; }
+
+    .main { min-width: 0; min-height: 0; display: grid; grid-template-rows: 64px 1fr; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 26px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(251, 250, 247, .88);
+    }
+    .topbar h1 { margin: 0; font: 600 17px/1.2 "Songti SC", "Noto Serif SC", serif; }
+    .topbar p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+    .local-note { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+    .local-symbol { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+
+    .workspace { min-height: 0; display: grid; grid-template-rows: auto auto 1fr auto; padding: 22px 26px 18px; }
+    .work-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
+    .eyebrow { color: var(--accent); font-size: 11px; font-weight: 750; letter-spacing: .1em; }
+    .work-heading h2 { margin: 5px 0 0; font: 600 25px/1.2 "Songti SC", "Noto Serif SC", serif; letter-spacing: -.01em; }
+    .work-heading .hint { max-width: 420px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; text-align: right; }
+
+    .pipeline-rail {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 1.05fr 1fr;
+      gap: 14px;
+      margin: 19px 0 10px;
+    }
+    .pipeline-rail::before {
+      content: "";
+      position: absolute;
+      top: 17px;
+      left: 12%;
+      right: 12%;
+      height: 1px;
+      background: var(--line-strong);
+    }
+    .stage-tab {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+    .stage-number {
+      width: 34px;
+      height: 34px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line-strong);
+      border-radius: 50%;
+      background: var(--paper);
+      color: var(--muted);
+      font: 700 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .stage-tab.active .stage-number, .stage-tab.done .stage-number { border-color: var(--accent); background: var(--accent); color: white; }
+    .stage-name { display: block; font-size: 13px; font-weight: 750; }
+    .stage-state { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .stage-tab.active .stage-state, .stage-tab.done .stage-state { color: var(--accent-ink); }
+
+    .pipeline-grid {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 1.05fr 1fr;
+      gap: 14px;
+      overflow: hidden;
+    }
+    .panel {
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+    .panel.focused { border-color: #91aaa5; box-shadow: inset 0 0 0 1px #b8cfca; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+    .panel-title { font-size: 13px; font-weight: 750; }
+    .panel-subtitle { margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .status-pill { padding: 4px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .status-pill.ready, .status-pill.done { border-color: #a6c5bf; background: var(--accent-soft); color: var(--accent-ink); }
+    .panel-scroll { min-height: 0; flex: 1; overflow: auto; padding: 15px; scrollbar-width: thin; }
+
+    .url-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; font-size: 11px; font-weight: 700; }
+    .paste-hint { color: var(--muted); font-weight: 500; }
+    .url-wrap { position: relative; }
+    .url-input {
+      width: 100%;
+      height: 40px;
+      padding: 0 70px 0 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 7px;
+      background: white;
+      color: var(--ink);
+      font-size: 12px;
+    }
+    .url-input.invalid { border-color: var(--danger); }
+    .paste-button {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      height: 28px;
+      padding: 0 9px;
+      border: 0;
+      border-radius: 5px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .field-error { display: none; margin: 7px 0 0; color: var(--danger); font-size: 11px; line-height: 1.45; }
+    .field-error.visible { display: block; }
+
+    .recognition {
+      margin-top: 13px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      background: #f3f1eb;
+    }
+    .recognition-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .platform { display: flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 750; }
+    .platform-word { min-width: 32px; padding: 4px 7px; border: 1px solid #9db3ae; color: var(--accent-ink); font: 700 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center; }
+    .recognized { color: var(--accent-ink); font-size: 10px; }
+    .demo-title { margin: 11px 0 3px; font: 600 16px/1.45 "Songti SC", "Noto Serif SC", serif; }
+    .demo-caption { color: var(--muted); font-size: 11px; }
+    .capability-list { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; margin-top: 12px; }
+    .capability { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+    .capability::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .capability.optional::before { background: transparent; border: 1px solid var(--faint); }
+
+    .section-label { margin: 16px 0 8px; color: var(--muted); font-size: 10px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .check-row { display: flex; align-items: flex-start; gap: 9px; padding: 7px 0; font-size: 12px; line-height: 1.4; }
+    .check-row input { accent-color: var(--accent); margin-top: 2px; }
+    .check-row small { display: block; color: var(--muted); margin-top: 2px; font-size: 10px; }
+    details.advanced { margin-top: 11px; border-top: 1px solid var(--line); padding-top: 11px; }
+    details.advanced summary { color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; }
+    .manual-label { display: block; margin: 12px 0 6px; color: var(--muted); font-size: 11px; }
+    .manual-transcript { width: 100%; min-height: 74px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; background: white; padding: 9px; color: var(--ink); font-size: 11px; line-height: 1.5; }
+
+    .transcript-toolbar { display: flex; gap: 7px; margin-bottom: 12px; }
+    .search-box { flex: 1; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: white; padding: 0 9px; font-size: 11px; }
+    .small-button { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+    .empty-stage { height: 100%; display: grid; place-items: center; padding: 30px; text-align: center; }
+    .empty-stage strong { display: block; margin-bottom: 6px; font: 600 16px/1.3 "Songti SC", "Noto Serif SC", serif; }
+    .empty-stage p { max-width: 240px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .loader { width: 38px; height: 38px; margin: 0 auto 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .transcript-content[hidden], .note-content[hidden], .loading-state[hidden], .empty-stage[hidden] { display: none; }
+    .transcript-origin { display: flex; align-items: center; justify-content: space-between; padding: 8px 9px; margin-bottom: 11px; background: var(--accent-soft); color: var(--accent-ink); font-size: 10px; }
+    .line-block { display: grid; grid-template-columns: 38px 1fr; gap: 9px; padding: 8px 0; border-bottom: 1px solid #e7e4dd; }
+    .timestamp { color: var(--accent); font: 650 10px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; border: 0; background: transparent; padding: 0; cursor: pointer; }
+    .line-text { margin: 0; color: #3f4845; font-size: 12px; line-height: 1.65; }
+    mark { background: #dcece8; color: inherit; padding: 0 1px; }
+
+    .note-path { margin-bottom: 12px; padding: 8px 9px; border: 1px dashed var(--line-strong); color: var(--muted); font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .note-paper { padding: 3px 4px 20px; }
+    .note-paper h3 { margin: 0 0 7px; font: 600 20px/1.35 "Songti SC", "Noto Serif SC", serif; }
+    .note-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 16px; }
+    .meta-tag { padding: 3px 6px; background: var(--surface-2); color: var(--muted); font-size: 9px; }
+    .note-paper h4 { margin: 16px 0 7px; font-size: 11px; letter-spacing: .06em; }
+    .note-paper p, .note-paper li { color: #414a47; font-size: 11px; line-height: 1.65; }
+    .note-paper ul { margin: 0; padding-left: 17px; }
+    .quote { border-left: 2px solid var(--accent); padding-left: 9px; color: var(--accent-ink) !important; }
+    .ai-setting { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+    .ai-setting strong { display: block; font-size: 11px; }
+    .ai-setting span { color: var(--muted); font-size: 10px; }
+    .switch { position: relative; width: 34px; height: 20px; flex: 0 0 auto; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch-ui { position: absolute; inset: 0; border-radius: 999px; background: #c9cbc7; cursor: pointer; transition: .2s; }
+    .switch-ui::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.18); }
+    .switch input:checked + .switch-ui { background: var(--accent); }
+    .switch input:checked + .switch-ui::after { transform: translateX(14px); }
+    .ai-off-note { display: none; margin: 0 0 10px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+    .ai-off-note.visible { display: block; }
+
+    .actionbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; }
+    .action-message { color: var(--muted); font-size: 11px; }
+    .action-message strong { color: var(--ink); }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .button { height: 38px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); font-size: 12px; font-weight: 650; cursor: pointer; }
+    .button:hover { border-color: #9fa8a4; }
+    .button.primary { min-width: 132px; border-color: var(--accent); background: var(--accent); color: white; }
+    .button.primary:hover { background: #1c554f; }
+    .button:disabled { cursor: wait; opacity: .65; }
+
+    .toast {
+      position: fixed;
+      right: 28px;
+      bottom: 24px;
+      width: 352px;
+      padding: 14px;
+      border: 1px solid #8dafaa;
+      border-radius: 9px;
+      background: #f8fbfa;
+      box-shadow: 0 18px 45px rgba(31, 55, 51, .18);
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+      transition: .22s ease;
+      z-index: 10;
+    }
+    .toast.visible { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .toast strong { display: block; font-size: 13px; }
+    .toast p { margin: 4px 0 11px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .toast-actions { display: flex; gap: 7px; }
+    .toast-actions .button { height: 32px; }
+
+    .drawer-backdrop { position: fixed; inset: 0; display: none; background: rgba(20, 27, 25, .28); z-index: 20; }
+    .drawer-backdrop.visible { display: block; }
+    .drawer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 430px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      box-shadow: -20px 0 60px rgba(21, 29, 27, .18);
+    }
+    .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; padding: 22px; border-bottom: 1px solid var(--line); }
+    .drawer h2 { margin: 0; font: 600 21px/1.3 "Songti SC", "Noto Serif SC", serif; }
+    .drawer-head p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .close { width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
+    .drawer-body { overflow: auto; padding: 22px; }
+    .connection { padding: 14px 0; border-bottom: 1px solid var(--line); }
+    .connection-top { display: flex; justify-content: space-between; gap: 12px; }
+    .connection strong { font-size: 13px; }
+    .connection p { margin: 5px 0 10px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+    .connect-action { border: 0; background: transparent; color: var(--accent); font-size: 11px; font-weight: 700; cursor: pointer; }
+    .privacy-box { margin-top: 20px; padding: 12px; background: var(--surface-2); color: var(--muted); font-size: 11px; line-height: 1.6; }
+
+    @media (max-height: 760px) {
+      .workspace { padding-top: 15px; }
+      .work-heading h2 { font-size: 21px; }
+      .pipeline-rail { margin-top: 13px; }
+      .panel-scroll { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app" aria-label="Media Inbox Sync 流水线工作台">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">MI</div>
+        <div><div class="brand-name">Media Inbox Sync</div><div class="brand-caption">本地媒体收件箱</div></div>
+      </div>
+      <button class="new-import" id="newImport"><span>＋</span> 新建导入</button>
+
+      <div class="side-label">最近处理</div>
+      <div class="recent-list">
+        <button class="recent-item active" data-recent="demo">
+          <span class="recent-bar"></span><span><span class="recent-platform">B站 · 演示内容</span><span class="recent-title">用 Obsidian 建立个人知识系统</span></span>
+        </button>
+        <div class="recent-empty">实际导入后，最近处理的内容会出现在这里。</div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-footer">
+        <button class="side-link" id="connections">连接与设置 <span class="health-dot" title="基础功能可用"></span></button>
+        <button class="side-link" id="batchEntry">批量导入 <span>›</span></button>
+      </div>
+    </aside>
+
+    <section class="main">
+      <header class="topbar">
+        <div><h1>媒体加工台</h1><p>一次看清来源、逐字稿和最终笔记</p></div>
+        <div class="local-note"><span class="local-symbol"></span>笔记只写入当前 Vault</div>
+      </header>
+
+      <section class="workspace">
+        <div class="work-heading">
+          <div><div class="eyebrow">SOURCE → TRANSCRIPT → NOTE</div><h2>把一条内容，变成一篇能继续使用的笔记</h2></div>
+          <p class="hint">先确认来源，再决定是否需要逐字稿和 AI 增强。账号连接与高级参数都不是首次导入的前置条件。</p>
+        </div>
+
+        <nav class="pipeline-rail" aria-label="导入流水线">
+          <button class="stage-tab active" data-stage="0"><span class="stage-number">01</span><span><span class="stage-name">确认来源</span><span class="stage-state">已识别 B站链接</span></span></button>
+          <button class="stage-tab" data-stage="1"><span class="stage-number">02</span><span><span class="stage-name">获取逐字稿</span><span class="stage-state">等待开始</span></span></button>
+          <button class="stage-tab" data-stage="2"><span class="stage-number">03</span><span><span class="stage-name">写入知识笔记</span><span class="stage-state">等待开始</span></span></button>
+        </nav>
+
+        <div class="pipeline-grid">
+          <section class="panel focused" data-panel="0">
+            <header class="panel-head"><div><div class="panel-title">来源</div><div class="panel-subtitle">粘贴即可识别，不需要先选平台</div></div><span class="status-pill ready" id="sourcePill">已识别</span></header>
+            <div class="panel-scroll">
+              <div class="url-label"><span>媒体链接</span><span class="paste-hint">支持小宇宙、B站、YouTube、网页</span></div>
+              <div class="url-wrap">
+                <input class="url-input" id="urlInput" value="https://www.bilibili.com/video/BV1DEMO" aria-label="媒体链接" />
+                <button class="paste-button" id="pasteDemo">粘贴</button>
+              </div>
+              <p class="field-error" id="urlError">还没识别出可用链接。请粘贴完整的 http 或 https 地址。</p>
+
+              <div class="recognition" id="recognitionCard">
+                <div class="recognition-top"><div class="platform"><span class="platform-word" id="platformWord">B站</span><span id="platformName">B站视频</span></div><span class="recognized">链接已识别</span></div>
+                <div class="demo-title" id="sourceTitle">用 Obsidian 建立个人知识系统</div>
+                <div class="demo-caption">演示内容 · 实际导入时会读取视频标题和作者</div>
+                <div class="capability-list" id="capabilityList">
+                  <span class="capability">标题与作者</span><span class="capability">简介与封面</span><span class="capability">公开视频字幕</span><span class="capability optional">登录后补充字幕</span>
+                </div>
+              </div>
+
+              <div class="section-label">这次要带走什么</div>
+              <label class="check-row"><input type="checkbox" checked /> <span>来源信息<small>标题、作者、发布时间、原链接</small></span></label>
+              <label class="check-row"><input type="checkbox" checked id="transcriptCheck" /> <span>逐字稿 / 字幕<small>没有公开字幕时，仍会保留来源笔记</small></span></label>
+
+              <details class="advanced">
+                <summary>高级选项</summary>
+                <label class="manual-label" for="manualTranscript">手动补充逐字稿（可选）</label>
+                <textarea class="manual-transcript" id="manualTranscript" placeholder="平台没有字幕时，可把已有文本粘贴到这里……"></textarea>
+                <label class="check-row"><input type="checkbox" checked /> <span>再次导入同一来源时更新原笔记</span></label>
+              </details>
+            </div>
+          </section>
+
+          <section class="panel" data-panel="1">
+            <header class="panel-head"><div><div class="panel-title">逐字稿</div><div class="panel-subtitle">保留时间点，方便回到原内容</div></div><span class="status-pill" id="transcriptPill">待处理</span></header>
+            <div class="panel-scroll">
+              <div class="empty-stage" id="transcriptEmpty"><div><strong>逐字稿将在这里出现</strong><p>点击“开始加工”后，先尝试公开字幕；不可用时会给出明确的下一步。</p></div></div>
+              <div class="empty-stage loading-state" id="transcriptLoading" hidden><div><div class="loader"></div><strong>正在读取字幕</strong><p>先检查公开视频字幕，再检查你手动提供的逐字稿。</p></div></div>
+              <div class="transcript-content" id="transcriptContent" hidden>
+                <div class="transcript-toolbar"><input class="search-box" id="transcriptSearch" placeholder="在逐字稿中查找" /><button class="small-button" id="copyTranscript">复制</button></div>
+                <div class="transcript-origin"><span>来源：公开视频字幕</span><span>演示内容</span></div>
+                <div id="transcriptLines">
+                  <div class="line-block"><button class="timestamp" data-time="00:00">00:00</button><p class="line-text">知识系统的价值，不是把所有内容都收藏起来，而是让重要的内容能够被再次找到。</p></div>
+                  <div class="line-block"><button class="timestamp" data-time="00:18">00:18</button><p class="line-text">当来源、逐字稿和自己的理解放在同一篇笔记里，后续整理会轻松很多。</p></div>
+                  <div class="line-block"><button class="timestamp" data-time="00:37">00:37</button><p class="line-text">最省力的流程，是先完成可靠的收集，再按需要增加摘要、问题和引用。</p></div>
+                  <div class="line-block"><button class="timestamp" data-time="01:06">01:06</button><p class="line-text">工具应该把复杂度留在内部，只让用户看见当前发生了什么，以及下一步能做什么。</p></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" data-panel="2">
+            <header class="panel-head"><div><div class="panel-title">知识笔记</div><div class="panel-subtitle">将作为 Markdown 写入你的 Vault</div></div><span class="status-pill" id="notePill">预览</span></header>
+            <div class="panel-scroll">
+              <div class="ai-setting"><div><strong>AI 知识卡</strong><span id="aiCaption">可选增强，不影响基础导入</span></div><label class="switch"><input id="aiToggle" type="checkbox" /><span class="switch-ui"></span></label></div>
+              <p class="ai-off-note visible" id="aiOffNote">当前不调用 AI。笔记仍会包含来源信息、简介和逐字稿。</p>
+              <div class="empty-stage" id="noteEmpty"><div><strong>笔记结构已经准备好</strong><p>完成逐字稿后，这里会显示最终 Markdown 内容。你可以先关闭 AI，之后再补充知识卡。</p></div></div>
+              <div class="empty-stage loading-state" id="noteLoading" hidden><div><div class="loader"></div><strong>正在整理笔记</strong><p id="noteLoadingCopy">把来源信息与逐字稿写入 Markdown。</p></div></div>
+              <div class="note-content" id="noteContent" hidden>
+                <div class="note-path">Media Inbox / B站 / 用 Obsidian 建立个人知识系统.md</div>
+                <article class="note-paper">
+                  <h3>用 Obsidian 建立个人知识系统</h3>
+                  <div class="note-meta"><span class="meta-tag">B站</span><span class="meta-tag">演示内容</span><span class="meta-tag">含逐字稿</span></div>
+                  <h4>来源</h4><p>原视频链接、标题与作者信息将保存在这里。</p>
+                  <div id="aiSections" hidden>
+                    <h4>核心观点</h4><ul><li>先建立可靠、可回溯的收集流程，再按需增加 AI 加工。</li><li>好的工具应该解释当前状态，而不是暴露底层技术错误。</li></ul>
+                    <h4>可引用片段</h4><p class="quote">“工具应该把复杂度留在内部，只让用户看见当前发生了什么。”</p>
+                  </div>
+                  <h4>逐字稿</h4><p>逐字稿会按时间点写入正文，点击时间可回到原视频。</p>
+                </article>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <footer class="actionbar">
+          <div class="action-message" id="actionMessage"><strong>准备就绪。</strong> 基础导入不需要连接账号。</div>
+          <div class="actions"><button class="button" id="saveDraft">保存为草稿</button><button class="button primary" id="startImport">开始加工</button></div>
+        </footer>
+      </section>
+    </section>
+  </main>
+
+  <aside class="toast" id="toast" aria-live="polite">
+    <strong id="toastTitle">笔记已写入 Vault</strong>
+    <p id="toastText">来源信息和逐字稿已经保存。本插件不建立云端内容库。</p>
+    <div class="toast-actions"><button class="button primary" id="openNote">打开笔记</button><button class="button" id="dismissToast">完成</button></div>
+  </aside>
+
+  <div class="drawer-backdrop" id="drawerBackdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-label="连接与设置">
+      <header class="drawer-head"><div><h2>连接与设置</h2><p>需要时再连接，不阻塞公开内容导入。</p></div><button class="close" id="closeDrawer" aria-label="关闭">×</button></header>
+      <div class="drawer-body">
+        <div class="connection"><div class="connection-top"><strong>B站账号</strong><span class="status-pill">未连接</span></div><p>公开视频元数据无需登录。部分字幕需要连接账号；技术凭证会在“手动配置”中说明。</p><button class="connect-action">连接 B站账号</button></div>
+        <div class="connection"><div class="connection-top"><strong>小宇宙账号</strong><span class="status-pill">未连接</span></div><p>公开节目和单集信息无需登录。连接后可尝试读取你有权访问的官方逐字稿。</p><button class="connect-action">连接小宇宙账号</button></div>
+        <div class="connection"><div class="connection-top"><strong>AI 增强</strong><span class="status-pill">未配置</span></div><p>可连接 OpenAI 兼容接口，为笔记生成核心观点、章节大纲与追问。API Key 明文保存在插件 data.json，请只在可信设备使用。</p><button class="connect-action">配置 AI 接口</button></div>
+        <div class="privacy-box"><strong>本地优先</strong><br />笔记保存在你的 Vault，本插件不建立云端内容库。平台账号凭证和 AI Key 目前也保存在当前 Vault 的插件数据中。</div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const urlInput = document.getElementById('urlInput');
+    const urlError = document.getElementById('urlError');
+    const sourcePill = document.getElementById('sourcePill');
+    const platformWord = document.getElementById('platformWord');
+    const platformName = document.getElementById('platformName');
+    const sourceTitle = document.getElementById('sourceTitle');
+    const capabilityList = document.getElementById('capabilityList');
+    const stageTabs = [...document.querySelectorAll('.stage-tab')];
+    const panels = [...document.querySelectorAll('[data-panel]')];
+    const startButton = document.getElementById('startImport');
+    const transcriptEmpty = document.getElementById('transcriptEmpty');
+    const transcriptLoading = document.getElementById('transcriptLoading');
+    const transcriptContent = document.getElementById('transcriptContent');
+    const transcriptPill = document.getElementById('transcriptPill');
+    const noteEmpty = document.getElementById('noteEmpty');
+    const noteLoading = document.getElementById('noteLoading');
+    const noteContent = document.getElementById('noteContent');
+    const notePill = document.getElementById('notePill');
+    const aiToggle = document.getElementById('aiToggle');
+    const aiSections = document.getElementById('aiSections');
+    const aiOffNote = document.getElementById('aiOffNote');
+    const actionMessage = document.getElementById('actionMessage');
+    const toast = document.getElementById('toast');
+    let importing = false;
+
+    const platforms = {
+      bilibili: { word: 'B站', name: 'B站视频', title: '用 Obsidian 建立个人知识系统', caption: ['标题与作者', '简介与封面', '公开视频字幕', '登录后补充字幕'] },
+      xiaoyuzhou: { word: '小宇宙', name: '小宇宙单集', title: '一集等待整理的播客', caption: ['标题与节目', 'Shownotes', '音频与封面', '连接后尝试逐字稿'] },
+      youtube: { word: 'YT', name: 'YouTube 视频', title: '一条等待整理的视频', caption: ['标题与频道', '简介与封面', '公开字幕', '手动补充逐字稿'] },
+      web: { word: 'WEB', name: '网页文章', title: '一篇等待整理的网页', caption: ['页面标题', '作者信息', '网页正文', '原始链接'] }
+    };
+
+    function recognize(value) {
+      const text = value.trim();
+      let type = null;
+      if (/bilibili\.com|b23\.tv/i.test(text)) type = 'bilibili';
+      else if (/xiaoyuzhoufm\.com/i.test(text)) type = 'xiaoyuzhou';
+      else if (/youtube\.com|youtu\.be/i.test(text)) type = 'youtube';
+      else if (/^https?:\/\//i.test(text)) type = 'web';
+
+      const valid = Boolean(type);
+      urlInput.classList.toggle('invalid', !valid && text.length > 0);
+      urlError.classList.toggle('visible', !valid && text.length > 0);
+      sourcePill.textContent = valid ? '已识别' : '等待链接';
+      sourcePill.classList.toggle('ready', valid);
+      stageTabs[0].querySelector('.stage-state').textContent = valid ? '链接已识别' : '等待链接';
+      startButton.disabled = !valid;
+      if (!valid) return;
+
+      const data = platforms[type];
+      platformWord.textContent = data.word;
+      platformName.textContent = data.name;
+      sourceTitle.textContent = data.title;
+      capabilityList.innerHTML = data.caption.map((item, index) => `<span class="capability ${index === 3 ? 'optional' : ''}">${item}</span>`).join('');
+    }
+
+    function focusStage(index) {
+      panels.forEach((panel, panelIndex) => panel.classList.toggle('focused', panelIndex === index));
+    }
+
+    function setStage(index, state, label) {
+      const tab = stageTabs[index];
+      tab.classList.remove('active', 'done');
+      tab.classList.add(state);
+      tab.querySelector('.stage-state').textContent = label;
+      focusStage(index);
+    }
+
+    function resetFlow() {
+      importing = false;
+      startButton.disabled = false;
+      startButton.textContent = '开始加工';
+      transcriptEmpty.hidden = false;
+      transcriptLoading.hidden = true;
+      transcriptContent.hidden = true;
+      noteEmpty.hidden = false;
+      noteLoading.hidden = true;
+      noteContent.hidden = true;
+      transcriptPill.textContent = '待处理';
+      transcriptPill.className = 'status-pill';
+      notePill.textContent = '预览';
+      notePill.className = 'status-pill';
+      stageTabs.forEach((tab, index) => {
+        tab.className = `stage-tab ${index === 0 ? 'active' : ''}`;
+        tab.querySelector('.stage-state').textContent = index === 0 ? '链接已识别' : '等待开始';
+      });
+      focusStage(0);
+      actionMessage.innerHTML = '<strong>准备就绪。</strong> 基础导入不需要连接账号。';
+      toast.classList.remove('visible');
+    }
+
+    async function runImport() {
+      if (importing || startButton.disabled) return;
+      importing = true;
+      startButton.disabled = true;
+      startButton.textContent = '正在加工…';
+      toast.classList.remove('visible');
+
+      setStage(0, 'active', '正在读取来源');
+      actionMessage.innerHTML = '<strong>正在读取来源。</strong> 已识别平台，开始获取公开信息。';
+      await wait(650);
+      setStage(0, 'done', '来源信息已就绪');
+
+      setStage(1, 'active', '正在读取字幕');
+      transcriptEmpty.hidden = true;
+      transcriptLoading.hidden = false;
+      transcriptPill.textContent = '读取中';
+      actionMessage.innerHTML = '<strong>正在获取逐字稿。</strong> 先尝试公开字幕，不可用时会保留来源笔记。';
+      await wait(950);
+      transcriptLoading.hidden = true;
+      transcriptContent.hidden = false;
+      transcriptPill.textContent = '已获取';
+      transcriptPill.className = 'status-pill done';
+      setStage(1, 'done', '已获取公开字幕');
+
+      setStage(2, 'active', '正在写入笔记');
+      noteEmpty.hidden = true;
+      noteLoading.hidden = false;
+      notePill.textContent = '写入中';
+      document.getElementById('noteLoadingCopy').textContent = aiToggle.checked ? '正在整理来源、逐字稿和 AI 知识卡。' : '把来源信息与逐字稿写入 Markdown。';
+      actionMessage.innerHTML = '<strong>正在写入 Vault。</strong> 相同来源再次导入会更新原笔记。';
+      await wait(900);
+      noteLoading.hidden = true;
+      noteContent.hidden = false;
+      notePill.textContent = '已写入';
+      notePill.className = 'status-pill done';
+      setStage(2, 'done', '笔记已写入 Vault');
+      aiSections.hidden = !aiToggle.checked;
+      startButton.textContent = '再次加工';
+      startButton.disabled = false;
+      importing = false;
+      actionMessage.innerHTML = '<strong>处理完成。</strong> 来源信息与逐字稿已保存在本地笔记。';
+      toast.classList.add('visible');
+    }
+
+    function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+    urlInput.addEventListener('input', () => { recognize(urlInput.value); resetFlow(); recognize(urlInput.value); });
+    document.getElementById('pasteDemo').addEventListener('click', () => { urlInput.value = 'https://www.xiaoyuzhoufm.com/episode/demo'; recognize(urlInput.value); resetFlow(); recognize(urlInput.value); });
+    startButton.addEventListener('click', runImport);
+    stageTabs.forEach((tab, index) => tab.addEventListener('click', () => focusStage(index)));
+    document.getElementById('newImport').addEventListener('click', () => { urlInput.value = ''; resetFlow(); recognize(''); urlInput.focus(); });
+    document.getElementById('saveDraft').addEventListener('click', () => { document.getElementById('toastTitle').textContent = '草稿已保留'; document.getElementById('toastText').textContent = '链接和当前选项已保留在此工作台，尚未写入笔记。'; toast.classList.add('visible'); });
+    document.getElementById('dismissToast').addEventListener('click', () => toast.classList.remove('visible'));
+    document.getElementById('openNote').addEventListener('click', () => { toast.classList.remove('visible'); noteContent.hidden = false; focusStage(2); });
+    aiToggle.addEventListener('change', () => {
+      aiOffNote.classList.toggle('visible', !aiToggle.checked);
+      document.getElementById('aiCaption').textContent = aiToggle.checked ? '导入时生成观点、金句与追问' : '可选增强，不影响基础导入';
+      if (!noteContent.hidden) aiSections.hidden = !aiToggle.checked;
+    });
+
+    const drawerBackdrop = document.getElementById('drawerBackdrop');
+    function openDrawer() { drawerBackdrop.classList.add('visible'); }
+    function closeDrawer() { drawerBackdrop.classList.remove('visible'); }
+    document.getElementById('connections').addEventListener('click', openDrawer);
+    document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
+    drawerBackdrop.addEventListener('click', event => { if (event.target === drawerBackdrop) closeDrawer(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeDrawer(); toast.classList.remove('visible'); } });
+    document.querySelectorAll('.connect-action').forEach(button => button.addEventListener('click', () => { button.textContent = '原型中暂不连接'; }));
+    document.getElementById('batchEntry').addEventListener('click', () => { document.getElementById('toastTitle').textContent = '批量导入将在下一阶段开放'; document.getElementById('toastText').textContent = '当前版本先把单条链接导入做到清楚、可靠。'; toast.classList.add('visible'); });
+
+    document.getElementById('transcriptSearch').addEventListener('input', event => {
+      const query = event.target.value.trim();
+      document.querySelectorAll('.line-text').forEach(line => {
+        const text = line.textContent;
+        line.innerHTML = query ? text.replaceAll(query, `<mark>${query}</mark>`) : text;
+      });
+    });
+    document.getElementById('copyTranscript').addEventListener('click', event => {
+      const text = [...document.querySelectorAll('.line-text')].map(line => line.textContent).join('\n');
+      navigator.clipboard?.writeText(text);
+      event.currentTarget.textContent = '已复制';
+      setTimeout(() => event.currentTarget.textContent = '复制', 1200);
+    });
+    document.querySelectorAll('.timestamp').forEach(button => button.addEventListener('click', () => {
+      button.textContent = '已定位';
+      setTimeout(() => button.textContent = button.dataset.time || '00:00', 900);
+    }));
+
+    document.querySelectorAll('.recent-item').forEach(item => item.addEventListener('click', () => {
+      document.querySelectorAll('.recent-item').forEach(other => other.classList.remove('active'));
+      item.classList.add('active');
+      urlInput.value = 'https://www.bilibili.com/video/BV1DEMO';
+      recognize(urlInput.value);
+      resetFlow(); recognize(urlInput.value);
+    }));
+  </script>
+</body>
+</html>

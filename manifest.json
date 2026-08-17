@@ -1,0 +1,10 @@
+{
+  "id": "media-inbox-sync",
+  "name": "Media Inbox Sync",
+  "version": "0.3.0",
+  "minAppVersion": "1.6.0",
+  "description": "Import Xiaoyuzhou, Bilibili, YouTube, and web media into structured local Markdown notes with transcripts, annotations, and optional AI summaries.",
+  "author": "diyiwuyan",
+  "authorUrl": "https://github.com/diyiwuyan",
+  "isDesktopOnly": true
+}

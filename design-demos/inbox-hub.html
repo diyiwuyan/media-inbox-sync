@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Media Inbox Sync · 轻量收件箱中枢</title>
+  <!--
+    设计方向 2：轻量媒体收件箱中枢
+
+    Assumptions / 设计假设：
+    1. 这是 1440×900 桌面端 Obsidian 插件原型，不是独立 SaaS 网页。
+    2. 用户首次进入时可以不连接任何账号，粘贴公开链接仍是完整的主路径。
+    3. 最近导入内容是为了展示信息结构的“原型演示数据”，不代表真实用户数据或产品指标。
+    4. B站、小宇宙与 AI 连接默认均未配置；连接只提升字幕/总结能力，不阻塞公开内容导入。
+    5. 原型中的“连接”只模拟成功状态，不接收、不保存真实凭证。
+    6. 正式实现应继续复用现有 provider/importer，新增 hub view、分阶段进度回调与安全的设置入口。
+
+    Form rationale：
+    “收件箱轨道”来自产品真实流程——媒体来源 → 逐字稿 → 知识笔记。左侧轨道不是装饰，
+    它持续告诉用户内容目前处于哪一段；首页其余空间只服务于导入、最近结果和连接健康。
+  -->
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f1ea;
+      --surface: #fbfaf6;
+      --surface-strong: #ffffff;
+      --ink: #202520;
+      --muted: #687069;
+      --faint: #92988f;
+      --line: #d8d8ce;
+      --line-strong: #bec3b9;
+      --accent: #2f6b5e;
+      --accent-soft: #e1ece7;
+      --accent-ink: #174c41;
+      --warning: #9b632b;
+      --warning-soft: #f7ead8;
+      --danger: #a4473f;
+      --shadow: 0 18px 50px rgba(32, 37, 32, .10);
+      --display: "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+      --ui: "Avenir Next", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    body.dark {
+      color-scheme: dark;
+      --bg: #191c19;
+      --surface: #20241f;
+      --surface-strong: #262b25;
+      --ink: #eff2eb;
+      --muted: #adb5aa;
+      --faint: #858d83;
+      --line: #373d36;
+      --line-strong: #4a5248;
+      --accent: #78b6a6;
+      --accent-soft: #263f38;
+      --accent-ink: #bce5d8;
+      --warning: #d7a76e;
+      --warning-soft: #493825;
+      --danger: #ef928a;
+      --shadow: 0 18px 50px rgba(0, 0, 0, .28);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { height: 100%; }
+
+    body {
+      margin: 0;
+      min-width: 1120px;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--ui);
+      font-size: 14px;
+      letter-spacing: .01em;
+    }
+
+    button, input, textarea { font: inherit; }
+    button { color: inherit; }
+
+    .app {
+      width: 100vw;
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 226px minmax(620px, 1fr) 318px;
+      grid-template-rows: 66px 1fr;
+      background: var(--surface);
+    }
+
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      position: relative;
+      z-index: 4;
+    }
+
+    .brand {
+      width: 226px;
+      height: 100%;
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      border-right: 1px solid var(--line);
+    }
+
+    .brand-mark {
+      width: 27px;
+      height: 27px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--ink);
+      border-radius: 50%;
+      font-family: var(--display);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .brand strong { display: block; font-size: 13px; letter-spacing: .03em; }
+    .brand span { display: block; color: var(--muted); font-size: 10px; margin-top: 1px; }
+
+    .crumbs {
+      padding: 0 28px;
+      flex: 1;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .crumbs b { color: var(--ink); font-weight: 600; }
+
+    .top-actions {
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn, .text-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background .18s, border-color .18s;
+    }
+
+    .icon-btn:hover, .text-btn:hover { background: var(--accent-soft); border-color: var(--line); }
+    .icon-btn { width: 34px; height: 34px; display: grid; place-items: center; }
+    .icon-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+    .text-btn { padding: 8px 10px; color: var(--muted); font-size: 12px; }
+
+    .rail {
+      grid-column: 1;
+      grid-row: 2;
+      border-right: 1px solid var(--line);
+      background: var(--bg);
+      padding: 26px 18px 20px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rail-label {
+      margin: 0 9px 18px;
+      color: var(--faint);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+
+    .flow-nav { position: relative; }
+    .flow-nav::before {
+      content: "";
+      position: absolute;
+      left: 21px;
+      top: 24px;
+      bottom: 24px;
+      border-left: 1px solid var(--line-strong);
+    }
+
+    .flow-item {
+      width: 100%;
+      min-height: 58px;
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      align-items: center;
+      gap: 11px;
+      padding: 7px 9px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      position: relative;
+      z-index: 1;
+    }
+
+    .flow-item:hover { background: rgba(127, 141, 130, .08); }
+    .flow-item.active { background: var(--surface-strong); box-shadow: 0 0 0 1px var(--line); }
+
+    .flow-dot {
+      width: 12px;
+      height: 12px;
+      margin-left: 7px;
+      border-radius: 50%;
+      background: var(--bg);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 0 0 5px var(--bg);
+    }
+
+    .flow-item.active .flow-dot { background: var(--accent); border-color: var(--accent); }
+    .flow-item.active .flow-dot::after {
+      content: "";
+      display: block;
+      width: 4px;
+      height: 4px;
+      margin: 3px;
+      border-radius: 50%;
+      background: var(--surface-strong);
+    }
+
+    .flow-copy strong { display: block; font-size: 13px; font-weight: 650; }
+    .flow-copy small { display: block; color: var(--muted); margin-top: 3px; font-size: 11px; }
+
+    .vault-note {
+      margin-top: auto;
+      padding: 15px 11px 2px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.65;
+    }
+
+    .vault-note strong { color: var(--ink); font-weight: 600; }
+
+    main {
+      grid-column: 2;
+      grid-row: 2;
+      overflow: auto;
+      padding: 36px 42px 40px;
+      scrollbar-width: thin;
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .12em;
+    }
+
+    h1 {
+      margin: 0;
+      max-width: 720px;
+      font-family: var(--display);
+      font-size: 32px;
+      font-weight: 600;
+      letter-spacing: -.025em;
+      line-height: 1.25;
+      text-wrap: pretty;
+    }
+
+    .lead { margin: 9px 0 26px; color: var(--muted); line-height: 1.65; }
+
+    .import-workspace {
+      border-top: 2px solid var(--ink);
+      border-bottom: 1px solid var(--line);
+      background: var(--surface-strong);
+      padding: 24px 0 20px;
+    }
+
+    .import-label-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+    .import-label { font-size: 12px; font-weight: 700; }
+    .kbd { color: var(--faint); font-size: 10px; }
+    kbd { padding: 2px 5px; border: 1px solid var(--line); border-bottom-color: var(--line-strong); border-radius: 3px; background: var(--bg); font-size: 10px; }
+
+    .url-row { display: grid; grid-template-columns: 1fr auto; gap: 9px; }
+
+    .url-wrap { position: relative; }
+    .url-input {
+      width: 100%;
+      height: 50px;
+      border: 1px solid var(--line-strong);
+      border-radius: 5px;
+      background: var(--surface);
+      color: var(--ink);
+      padding: 0 128px 0 15px;
+      outline: none;
+      transition: border-color .18s, box-shadow .18s;
+    }
+
+    .url-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .url-input::placeholder { color: var(--faint); }
+
+    .recognized-badge {
+      position: absolute;
+      right: 9px;
+      top: 10px;
+      height: 30px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 0 9px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .recognized-badge.show { display: flex; }
+    .recognized-badge i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+    .primary-btn {
+      min-width: 112px;
+      height: 50px;
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform .16s, filter .16s, opacity .16s;
+    }
+
+    .primary-btn:hover:not(:disabled) { filter: brightness(.94); transform: translateY(-1px); }
+    .primary-btn:disabled { cursor: not-allowed; opacity: .38; }
+
+    .examples { display: flex; align-items: center; gap: 6px; margin-top: 9px; color: var(--faint); font-size: 11px; }
+    .example-btn { border: 0; padding: 2px 5px; color: var(--muted); background: transparent; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+    .example-btn:hover { color: var(--accent); }
+
+    .recognition {
+      display: none;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 18px;
+      margin-top: 18px;
+      padding-top: 17px;
+      border-top: 1px solid var(--line);
+    }
+
+    .recognition.show { display: grid; }
+    .recognition-title { display: flex; align-items: baseline; gap: 9px; }
+    .recognition-title strong { font-family: var(--display); font-size: 17px; }
+    .recognition-title span { color: var(--muted); font-size: 11px; }
+    .capabilities { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+    .cap { padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; }
+    .cap.on { border-color: transparent; background: var(--accent-soft); color: var(--accent-ink); }
+
+    .switch-row { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .switch { width: 34px; height: 19px; padding: 2px; border: 0; border-radius: 99px; background: var(--line-strong); cursor: pointer; transition: background .16s; }
+    .switch::after { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform .16s; }
+    .switch.on { background: var(--accent); }
+    .switch.on::after { transform: translateX(15px); }
+
+    details.advanced { margin-top: 13px; }
+    details.advanced summary { width: fit-content; color: var(--muted); cursor: pointer; font-size: 11px; }
+    details.advanced summary:hover { color: var(--ink); }
+    .transcript-box { width: 100%; min-height: 84px; margin-top: 10px; padding: 11px 12px; resize: vertical; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--ink); outline: none; }
+
+    .progress-panel {
+      display: none;
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+    }
+
+    .progress-panel.show { display: block; }
+    .progress-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 11px; }
+    .progress-head strong { font-size: 12px; }
+    .progress-head span { color: var(--muted); font-size: 11px; }
+    .progress-track { height: 3px; background: var(--line); overflow: hidden; }
+    .progress-fill { width: 0; height: 100%; background: var(--accent); transition: width .35s ease; }
+    .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 12px; }
+    .step { color: var(--faint); font-size: 10px; }
+    .step.done { color: var(--accent); }
+    .step.active { color: var(--ink); font-weight: 700; }
+
+    .success-panel { display: none; margin-top: 18px; padding: 18px; border: 1px solid var(--accent); background: var(--accent-soft); }
+    .success-panel.show { display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: center; }
+    .success-kicker { color: var(--accent-ink); font-size: 11px; font-weight: 700; }
+    .success-title { margin: 4px 0 6px; font-family: var(--display); font-size: 19px; }
+    .success-path { color: var(--muted); font-size: 11px; }
+    .open-btn { border: 1px solid var(--accent); border-radius: 4px; background: var(--surface-strong); color: var(--accent-ink); padding: 9px 13px; font-weight: 700; cursor: pointer; }
+
+    .section-head { display: flex; align-items: end; justify-content: space-between; margin: 30px 0 11px; }
+    .section-head h2 { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 600; }
+    .section-head span { color: var(--faint); font-size: 10px; }
+
+    .recent-list { border-top: 1px solid var(--line-strong); }
+    .recent-item {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 82px 1fr auto;
+      align-items: center;
+      gap: 15px;
+      min-height: 70px;
+      padding: 11px 2px;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .recent-item:hover .recent-title { color: var(--accent); }
+    .source-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em; }
+    .source-label::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--source, var(--accent)); }
+    .recent-title { display: block; font-size: 13px; font-weight: 650; transition: color .16s; }
+    .recent-meta { display: block; color: var(--muted); margin-top: 5px; font-size: 10px; }
+    .recent-status { color: var(--accent); font-size: 10px; }
+
+    .side {
+      grid-column: 3;
+      grid-row: 2;
+      overflow: auto;
+      border-left: 1px solid var(--line);
+      background: var(--bg);
+      padding: 35px 26px;
+      scrollbar-width: thin;
+    }
+
+    .side h2 { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 600; }
+    .side-intro { margin: 7px 0 20px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+
+    .health { border-top: 1px solid var(--line-strong); }
+    .health-row { padding: 16px 0 15px; border-bottom: 1px solid var(--line); }
+    .health-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .health-name { font-size: 12px; font-weight: 700; }
+    .status-dot { display: inline-flex; align-items: center; gap: 6px; color: var(--warning); font-size: 10px; }
+    .status-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .status-dot.connected { color: var(--accent); }
+    .health-desc { margin: 7px 0 11px; min-height: 32px; color: var(--muted); font-size: 10px; line-height: 1.55; }
+    .connect-btn { border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); padding: 7px 9px; color: var(--ink); font-size: 10px; cursor: pointer; }
+    .connect-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    .privacy-note { margin-top: 25px; padding-top: 18px; border-top: 1px solid var(--line-strong); }
+    .privacy-note strong { display: block; font-family: var(--display); font-size: 14px; }
+    .privacy-note p { margin: 7px 0 0; color: var(--muted); font-size: 10px; line-height: 1.7; }
+
+    .drawer-backdrop { position: fixed; inset: 66px 0 0; z-index: 10; display: none; background: rgba(20, 24, 20, .32); }
+    .drawer-backdrop.show { display: block; }
+    .drawer {
+      position: fixed;
+      z-index: 11;
+      top: 66px;
+      right: 0;
+      width: 430px;
+      height: calc(100vh - 66px);
+      transform: translateX(100%);
+      background: var(--surface-strong);
+      border-left: 1px solid var(--line-strong);
+      box-shadow: var(--shadow);
+      transition: transform .24s ease;
+      padding: 30px;
+    }
+    .drawer.show { transform: translateX(0); }
+    .drawer-top { display: flex; align-items: center; justify-content: space-between; }
+    .drawer-eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+    .drawer h2 { margin: 10px 0 8px; font-family: var(--display); font-size: 24px; }
+    .drawer .desc { color: var(--muted); line-height: 1.7; font-size: 12px; }
+    .drawer-rule { margin: 22px 0; border: 0; border-top: 1px solid var(--line); }
+    .drawer label { display: block; margin-bottom: 7px; font-size: 11px; font-weight: 700; }
+    .fake-field { width: 100%; height: 42px; padding: 0 11px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--faint); }
+    .drawer-hint { margin: 8px 0 18px; color: var(--muted); font-size: 10px; line-height: 1.65; }
+    .drawer-actions { display: flex; gap: 8px; }
+    .drawer-primary { border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; padding: 9px 12px; cursor: pointer; }
+    .drawer-secondary { border: 1px solid var(--line); border-radius: 4px; background: transparent; padding: 9px 12px; cursor: pointer; }
+    .detail-table { margin-top: 20px; border-top: 1px solid var(--line); }
+    .detail-row { display: grid; grid-template-columns: 90px 1fr; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 11px; }
+    .detail-row span:first-child { color: var(--muted); }
+
+    .toast { position: fixed; z-index: 20; left: 50%; bottom: 28px; transform: translate(-50%, 18px); opacity: 0; padding: 10px 14px; border-radius: 5px; background: var(--ink); color: var(--surface); box-shadow: var(--shadow); font-size: 11px; pointer-events: none; transition: opacity .2s, transform .2s; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 1200px) {
+      .app { grid-template-columns: 206px minmax(580px, 1fr) 286px; }
+      .brand { width: 206px; }
+      main { padding-inline: 30px; }
+      .side { padding-inline: 21px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">MI</div>
+        <div><strong>Media Inbox Sync</strong><span>本地媒体收件箱</span></div>
+      </div>
+      <div class="crumbs">工作区 / <b>媒体收件箱</b></div>
+      <div class="top-actions">
+        <button class="text-btn" id="helpBtn">使用说明</button>
+        <button class="icon-btn" id="themeBtn" aria-label="切换明暗主题" title="切换明暗主题">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/><circle cx="12" cy="12" r="4.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <aside class="rail" aria-label="内容处理轨道">
+      <p class="rail-label">Inbox rail</p>
+      <nav class="flow-nav">
+        <button class="flow-item active" data-flow="source">
+          <span class="flow-dot"></span><span class="flow-copy"><strong>媒体来源</strong><small>粘贴链接，识别平台</small></span>
+        </button>
+        <button class="flow-item" data-flow="transcript">
+          <span class="flow-dot"></span><span class="flow-copy"><strong>逐字稿</strong><small>官方字幕或手动补充</small></span>
+        </button>
+        <button class="flow-item" data-flow="note">
+          <span class="flow-dot"></span><span class="flow-copy"><strong>知识笔记</strong><small>写入你的 Vault</small></span>
+        </button>
+      </nav>
+      <div class="vault-note">
+        <strong>Local-first</strong><br />笔记保存在你的 Vault，插件不建立云端内容库。
+      </div>
+    </aside>
+
+    <main>
+      <p class="eyebrow">QUICK IMPORT</p>
+      <h1>把刚听完、刚看完的内容，送进自己的知识库。</h1>
+      <p class="lead">粘贴一个链接。我们会先告诉你能获取什么，再开始写入笔记。</p>
+
+      <section class="import-workspace" aria-label="快速导入">
+        <div class="import-label-row">
+          <label class="import-label" for="urlInput">媒体链接</label>
+          <span class="kbd"><kbd>⌘</kbd> + <kbd>V</kbd> 后自动识别</span>
+        </div>
+        <div class="url-row">
+          <div class="url-wrap">
+            <input id="urlInput" class="url-input" type="url" autocomplete="off" placeholder="粘贴小宇宙、B站、YouTube 或网页链接…" />
+            <span id="recognizedBadge" class="recognized-badge"><i></i><span id="badgeText">已识别</span></span>
+          </div>
+          <button id="importBtn" class="primary-btn" disabled>开始导入</button>
+        </div>
+        <div class="examples">试用演示链接：<button class="example-btn" data-example="bilibili">B站</button><button class="example-btn" data-example="xiaoyuzhou">小宇宙</button><button class="example-btn" data-example="youtube">YouTube</button></div>
+
+        <div id="recognition" class="recognition">
+          <div>
+            <div class="recognition-title"><strong id="platformName">B站视频</strong><span id="recognitionNote">公开内容无需连接账号</span></div>
+            <div id="capabilities" class="capabilities"></div>
+          </div>
+          <div class="switch-row">生成 AI 知识卡 <button id="aiSwitch" class="switch" role="switch" aria-checked="false" aria-label="生成 AI 知识卡"></button></div>
+        </div>
+        <details id="advanced" class="advanced">
+          <summary>平台没有字幕？补充逐字稿</summary>
+          <textarea class="transcript-box" placeholder="可选：粘贴已有逐字稿。留空不影响元数据导入。"></textarea>
+        </details>
+
+        <div id="progressPanel" class="progress-panel" aria-live="polite">
+          <div class="progress-head"><strong id="progressTitle">正在识别链接</strong><span id="progressCount">1 / 5</span></div>
+          <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+          <div class="steps">
+            <span class="step">识别链接</span><span class="step">读取来源</span><span class="step">读取逐字稿</span><span class="step">整理知识卡</span><span class="step">写入笔记</span>
+          </div>
+        </div>
+
+        <div id="successPanel" class="success-panel" aria-live="polite">
+          <div>
+            <div class="success-kicker">已写入本地 Vault</div>
+            <div id="successTitle" class="success-title">媒体内容已整理成笔记</div>
+            <div id="successPath" class="success-path">Media Inbox / Bilibili / 示例内容.md · 元数据、字幕</div>
+          </div>
+          <button id="openNoteBtn" class="open-btn">打开笔记</button>
+        </div>
+      </section>
+
+      <div class="section-head"><h2>最近导入</h2><span>原型演示数据 · 正式版读取 Vault 记录</span></div>
+      <section class="recent-list" aria-label="最近导入">
+        <button class="recent-item" data-title="如何构建一套能长期使用的知识系统" data-platform="B站" data-path="Media Inbox/Bilibili/如何构建一套能长期使用的知识系统.md" data-captured="视频信息、UP 主、字幕、回跳时间戳">
+          <span class="source-label" style="--source:#e35f55">BILIBILI</span>
+          <span><span class="recent-title">如何构建一套能长期使用的知识系统</span><span class="recent-meta">今天 16:42 · 已整理字幕与回跳时间戳</span></span>
+          <span class="recent-status">已写入</span>
+        </button>
+        <button class="recent-item" data-title="与创造者聊聊：从输入到输出" data-platform="小宇宙" data-path="Media Inbox/Xiaoyuzhou/与创造者聊聊：从输入到输出.md" data-captured="节目信息、Shownotes、音频链接">
+          <span class="source-label" style="--source:#3a8f71">小宇宙</span>
+          <span><span class="recent-title">与创造者聊聊：从输入到输出</span><span class="recent-meta">昨天 21:08 · 官方逐字稿未连接，已保留 Shownotes</span></span>
+          <span class="recent-status" style="color:var(--warning)">可补全</span>
+        </button>
+        <button class="recent-item" data-title="Local-first software is changing how we work" data-platform="YouTube" data-path="Media Inbox/YouTube/Local-first software is changing how we work.md" data-captured="标题、频道、简介、封面">
+          <span class="source-label" style="--source:#c5524e">YOUTUBE</span>
+          <span><span class="recent-title">Local-first software is changing how we work</span><span class="recent-meta">8 月 6 日 · 已保存元数据，无可用字幕</span></span>
+          <span class="recent-status">已写入</span>
+        </button>
+      </section>
+    </main>
+
+    <aside class="side">
+      <h2>连接状态</h2>
+      <p class="side-intro">不连接也能导入公开内容。连接后，可自动获取更多字幕或生成知识卡。</p>
+      <div class="health">
+        <section class="health-row" data-health="bilibili">
+          <div class="health-top"><span class="health-name">B站账号</span><span class="status-dot">未连接</span></div>
+          <p class="health-desc">公开视频可导入；部分字幕需要连接账号。</p>
+          <button class="connect-btn" data-connect="bilibili">连接 B站账号</button>
+        </section>
+        <section class="health-row" data-health="xiaoyuzhou">
+          <div class="health-top"><span class="health-name">小宇宙账号</span><span class="status-dot">未连接</span></div>
+          <p class="health-desc">节目与 Shownotes 可导入；官方逐字稿需要连接账号。</p>
+          <button class="connect-btn" data-connect="xiaoyuzhou">连接小宇宙账号</button>
+        </section>
+        <section class="health-row" data-health="ai">
+          <div class="health-top"><span class="health-name">AI 知识卡</span><span class="status-dot">未配置</span></div>
+          <p class="health-desc">可选能力。使用你自己的兼容接口，不影响基础导入。</p>
+          <button class="connect-btn" data-connect="ai">配置 AI</button>
+        </section>
+      </div>
+      <div class="privacy-note">
+        <strong>你的内容留在本地</strong>
+        <p>媒体笔记写入当前 Vault。账号凭证目前保存在插件 data.json 中，请只在可信设备上配置。</p>
+      </div>
+    </aside>
+  </div>
+
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
+  <aside id="drawer" class="drawer" aria-modal="true" role="dialog" aria-labelledby="drawerTitle">
+    <div class="drawer-top"><span id="drawerEyebrow" class="drawer-eyebrow">PLATFORM CONNECTION</span><button id="drawerClose" class="icon-btn" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="drawerContent"></div>
+  </aside>
+  <div id="toast" class="toast" role="status">已完成</div>
+
+  <script>
+    (() => {
+      const $ = (selector, root = document) => root.querySelector(selector);
+      const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+      const urlInput = $('#urlInput');
+      const importBtn = $('#importBtn');
+      const badge = $('#recognizedBadge');
+      const recognition = $('#recognition');
+      const platformName = $('#platformName');
+      const recognitionNote = $('#recognitionNote');
+      const capabilities = $('#capabilities');
+      const aiSwitch = $('#aiSwitch');
+      const progressPanel = $('#progressPanel');
+      const successPanel = $('#successPanel');
+      const drawer = $('#drawer');
+      const backdrop = $('#drawerBackdrop');
+      const toast = $('#toast');
+      let currentPlatform = null;
+      let importing = false;
+      let toastTimer;
+
+      const platforms = {
+        bilibili: {
+          name: 'B站视频', badge: '已识别 B站', note: '公开内容无需连接账号',
+          caps: [['视频信息', 1], ['UP 主与简介', 1], ['字幕', 1], ['AI 知识卡', 0]],
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD', folder: 'Bilibili'
+        },
+        xiaoyuzhou: {
+          name: '小宇宙单集', badge: '已识别 小宇宙', note: 'Shownotes 可直接导入',
+          caps: [['节目与作者', 1], ['Shownotes', 1], ['官方逐字稿', 0], ['AI 知识卡', 0]],
+          url: 'https://www.xiaoyuzhoufm.com/episode/example', folder: 'Xiaoyuzhou'
+        },
+        youtube: {
+          name: 'YouTube 视频', badge: '已识别 YouTube', note: '将尝试读取公开元数据',
+          caps: [['视频信息', 1], ['频道与简介', 1], ['字幕', 0], ['AI 知识卡', 0]],
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', folder: 'YouTube'
+        },
+        web: {
+          name: '网页内容', badge: '已识别 网页', note: '将保存页面公开信息',
+          caps: [['页面标题', 1], ['描述与来源', 1], ['正文', 0], ['AI 知识卡', 0]],
+          url: 'https://example.com/article', folder: 'Web'
+        }
+      };
+
+      function detectPlatform(value) {
+        const v = value.trim().toLowerCase();
+        if (!/^https?:\/\//.test(v)) return null;
+        if (v.includes('bilibili.com') || v.includes('b23.tv')) return 'bilibili';
+        if (v.includes('xiaoyuzhoufm.com')) return 'xiaoyuzhou';
+        if (v.includes('youtube.com') || v.includes('youtu.be')) return 'youtube';
+        return 'web';
+      }
+
+      function renderRecognition(key) {
+        currentPlatform = key;
+        if (!key) {
+          badge.classList.remove('show');
+          recognition.classList.remove('show');
+          importBtn.disabled = true;
+          return;
+        }
+        const p = platforms[key];
+        $('#badgeText').textContent = p.badge;
+        badge.classList.add('show');
+        recognition.classList.add('show');
+        platformName.textContent = p.name;
+        recognitionNote.textContent = p.note;
+        capabilities.innerHTML = p.caps.map(([name, on]) => `<span class="cap ${on ? 'on' : ''}">${on ? '可获取' : '可选'} · ${name}</span>`).join('');
+        importBtn.disabled = false;
+        successPanel.classList.remove('show');
+      }
+
+      function showToast(message) {
+        clearTimeout(toastTimer);
+        toast.textContent = message;
+        toast.classList.add('show');
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+      }
+
+      function setFlow(index) {
+        $$('.flow-item').forEach((item, i) => item.classList.toggle('active', i === index));
+      }
+
+      function centerInWorkspace(element) {
+        const workspace = document.querySelector('main');
+        const targetTop = Math.max(0, element.offsetTop - (workspace.clientHeight - element.offsetHeight) / 2);
+        workspace.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+
+      async function runImport() {
+        if (!currentPlatform || importing) return;
+        importing = true;
+        importBtn.disabled = true;
+        importBtn.textContent = '正在导入';
+        successPanel.classList.remove('show');
+        progressPanel.classList.add('show');
+        const titles = ['正在识别链接', '正在读取媒体来源', '正在查找可用逐字稿', aiSwitch.classList.contains('on') ? '正在整理 AI 知识卡' : '跳过 AI 知识卡', '正在写入本地笔记'];
+        const steps = $$('.step');
+        for (let i = 0; i < titles.length; i++) {
+          $('#progressTitle').textContent = titles[i];
+          $('#progressCount').textContent = `${i + 1} / 5`;
+          $('#progressFill').style.width = `${(i + 1) * 20}%`;
+          steps.forEach((step, j) => {
+            step.classList.toggle('done', j < i);
+            step.classList.toggle('active', j === i);
+          });
+          setFlow(i < 2 ? 0 : i < 4 ? 1 : 2);
+          await new Promise(resolve => setTimeout(resolve, i === 2 ? 520 : 380));
+        }
+        steps.forEach(step => { step.classList.add('done'); step.classList.remove('active'); });
+        const p = platforms[currentPlatform];
+        $('#successTitle').textContent = `${p.name}已整理成笔记`;
+        $('#successPath').textContent = `Media Inbox / ${p.folder} / 示例内容.md · 元数据${aiSwitch.classList.contains('on') ? '、AI 知识卡' : '、可用字幕'}`;
+        successPanel.classList.add('show');
+        importBtn.textContent = '再次导入';
+        importBtn.disabled = false;
+        importing = false;
+        setFlow(2);
+      }
+
+      function openDrawer(html, eyebrow = 'PLATFORM CONNECTION') {
+        $('#drawerEyebrow').textContent = eyebrow;
+        $('#drawerContent').innerHTML = html;
+        backdrop.classList.add('show');
+        drawer.classList.add('show');
+        setTimeout(() => $('#drawerClose').focus(), 50);
+      }
+
+      function closeDrawer() {
+        backdrop.classList.remove('show');
+        drawer.classList.remove('show');
+      }
+
+      function connectionContent(type) {
+        const config = {
+          bilibili: ['连接 B站账号', '连接后可以尝试读取部分需要登录的字幕。公开视频信息不受影响。', '账号凭证', '正式版会提供逐步说明；本原型不会接收真实 SESSDATA。'],
+          xiaoyuzhou: ['连接小宇宙账号', '连接后可以尝试获取节目提供的官方逐字稿。节目与 Shownotes 不受影响。', '账号凭证', '正式版会把技术字段收进“手动配置”；本原型不会接收真实 Token。'],
+          ai: ['配置 AI 知识卡', '这是可选增强。插件会使用你自己的 OpenAI 兼容接口整理观点与章节。', 'API Key', '凭证目前明文保存在当前 Vault 的插件 data.json 中，请只在可信设备使用。']
+        }[type];
+        return `<h2 id="drawerTitle">${config[0]}</h2><p class="desc">${config[1]}</p><hr class="drawer-rule"><label>${config[2]}</label><input class="fake-field" type="password" value="prototype-do-not-use" disabled><p class="drawer-hint">${config[3]}</p><div class="drawer-actions"><button class="drawer-primary" data-simulate-connect="${type}">模拟连接成功</button><button class="drawer-secondary" data-close>暂不连接</button></div>`;
+      }
+
+      urlInput.addEventListener('input', () => renderRecognition(detectPlatform(urlInput.value)));
+      importBtn.addEventListener('click', runImport);
+      aiSwitch.addEventListener('click', () => {
+        const on = aiSwitch.classList.toggle('on');
+        aiSwitch.setAttribute('aria-checked', String(on));
+        if (on && !document.querySelector('[data-health="ai"] .status-dot.connected')) showToast('正式使用前，需要先配置 AI 接口');
+      });
+
+      $$('.example-btn').forEach(btn => btn.addEventListener('click', () => {
+        const p = platforms[btn.dataset.example];
+        urlInput.value = p.url;
+        renderRecognition(btn.dataset.example);
+        urlInput.focus();
+      }));
+
+      $$('.flow-item').forEach((item, index) => item.addEventListener('click', () => {
+        if (index === 0) { setFlow(0); urlInput.focus(); }
+        if (index === 1) { setFlow(1); $('#advanced').open = true; centerInWorkspace($('#advanced')); }
+        if (index === 2) { setFlow(2); centerInWorkspace(document.querySelector('.recent-list')); }
+      }));
+
+      $$('.connect-btn').forEach(btn => btn.addEventListener('click', () => openDrawer(connectionContent(btn.dataset.connect))));
+
+      $$('.recent-item').forEach(item => item.addEventListener('click', () => openDrawer(
+        `<h2 id="drawerTitle">${item.dataset.title}</h2><p class="desc">这条内容已经整理为本地 Markdown。你可以直接打开笔记，或再次导入来更新已有内容。</p><div class="detail-table"><div class="detail-row"><span>来源</span><span>${item.dataset.platform}</span></div><div class="detail-row"><span>已获取</span><span>${item.dataset.captured}</span></div><div class="detail-row"><span>保存位置</span><span>${item.dataset.path}</span></div></div><div class="drawer-actions" style="margin-top:22px"><button class="drawer-primary" data-open-note>打开笔记</button><button class="drawer-secondary" data-close>关闭</button></div>`,
+        'RECENT IMPORT'
+      )));
+
+      $('#drawerContent').addEventListener('click', (event) => {
+        const connect = event.target.closest('[data-simulate-connect]');
+        if (connect) {
+          const type = connect.dataset.simulateConnect;
+          const row = document.querySelector(`[data-health="${type}"]`);
+          const status = $('.status-dot', row);
+          status.textContent = '已连接';
+          status.classList.add('connected');
+          $('.connect-btn', row).textContent = '管理连接';
+          if (type === 'ai') {
+            status.textContent = '已配置';
+            aiSwitch.classList.add('on');
+            aiSwitch.setAttribute('aria-checked', 'true');
+          }
+          closeDrawer();
+          showToast('原型状态：已模拟连接成功');
+        }
+        if (event.target.closest('[data-close]')) closeDrawer();
+        if (event.target.closest('[data-open-note]')) { closeDrawer(); showToast('正式版将在 Obsidian 中打开笔记'); }
+      });
+
+      $('#drawerClose').addEventListener('click', closeDrawer);
+      backdrop.addEventListener('click', closeDrawer);
+      $('#openNoteBtn').addEventListener('click', () => showToast('正式版将在 Obsidian 中打开新笔记'));
+      $('#helpBtn').addEventListener('click', () => openDrawer('<h2 id="drawerTitle">三步完成一次导入</h2><p class="desc">① 粘贴媒体链接，确认可获取的内容；② 按需开启 AI 或补充逐字稿；③ 导入完成后打开本地笔记。账号连接和 AI 都是可选项。</p><hr class="drawer-rule"><div class="detail-table"><div class="detail-row"><span>支持来源</span><span>小宇宙、B站、YouTube、普通网页</span></div><div class="detail-row"><span>重复导入</span><span>更新已有笔记，不创建重复文件</span></div><div class="detail-row"><span>内容位置</span><span>当前 Vault / Media Inbox</span></div></div>', 'QUICK GUIDE'));
+      $('#themeBtn').addEventListener('click', () => {
+        document.body.classList.toggle('dark');
+        showToast(document.body.classList.contains('dark') ? '已切换到深色预览' : '已切换到浅色预览');
+      });
+      document.addEventListener('keydown', event => { if (event.key === 'Escape') closeDrawer(); });
+
+      window.__prototypeReady = true;
+    })();
+  </script>
+</body>
+</html>

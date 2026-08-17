@@ -1,0 +1,20 @@
+{
+  "name": "media-inbox-obsidian",
+  "version": "0.3.0",
+  "description": "Import Xiaoyuzhou, Bilibili, YouTube, and web media into a local Obsidian vault.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "vitest run",
+    "check": "npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.2.1",
+    "builtin-modules": "^5.0.0",
+    "esbuild": "^0.28.1",
+    "obsidian": "^1.13.1",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.10"
+  }
+}

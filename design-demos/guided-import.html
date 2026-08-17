@@ -1,0 +1,1051 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Media Inbox Sync · 引导式导入</title>
+  <!--
+    DESIGN ASSUMPTIONS
+    1. 这是桌面端 Obsidian 插件的高保真交互原型，基准画布为 1440×900；生产实现应继续使用原生 DOM API。
+    2. 首次用户最需要的是完成一次成功导入，因此默认只呈现链接、识别结果和一个主要动作。
+    3. AI、账号连接、逐字稿粘贴都属于“增强能力”，不应阻断基础导入，故采用渐进披露。
+    4. 本原型不请求真实网络、账户或 API；进度、成功、恢复状态仅用于验证交互与文案。
+    5. 无官方品牌资产，视觉语言从“媒体进入本地收件箱并沿轨道加工”为母题；不用平台官方 Logo，只用文字识别标。
+    6. 成功页中的文件路径是产品默认目录示意，不代表用户真实 Vault 数据；页面不展示虚构统计或评价。
+  -->
+  <style>
+    :root {
+      --canvas: #e8e8e2;
+      --shell: #f7f7f3;
+      --paper: #fffefa;
+      --ink: #1d2622;
+      --muted: #66706b;
+      --faint: #8c9490;
+      --line: #d9dbd4;
+      --line-strong: #c8cbc3;
+      --rail: #202a26;
+      --rail-muted: #9eaaa4;
+      --accent: #347558;
+      --accent-deep: #245b42;
+      --accent-pale: #e3eee7;
+      --warn: #9b6728;
+      --warn-pale: #f7ecdb;
+      --danger: #a74e45;
+      --shadow: 0 22px 70px rgba(24, 32, 28, .14), 0 2px 8px rgba(24, 32, 28, .08);
+      --serif: "Iowan Old Style", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", serif;
+      --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; }
+
+    body {
+      margin: 0;
+      min-width: 1100px;
+      min-height: 760px;
+      height: 100vh;
+      overflow: hidden;
+      color: var(--ink);
+      background:
+        linear-gradient(rgba(56, 68, 61, .035) 1px, transparent 1px),
+        var(--canvas);
+      background-size: 100% 28px;
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      position: relative;
+      width: min(1380px, calc(100vw - 48px));
+      height: min(840px, calc(100vh - 48px));
+      min-height: 720px;
+      margin: 24px auto;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 348px 1fr;
+      border: 1px solid rgba(44, 55, 49, .18);
+      border-radius: 18px;
+      background: var(--shell);
+      box-shadow: var(--shadow);
+    }
+
+    .rail {
+      position: relative;
+      color: white;
+      background: var(--rail);
+      padding: 28px 30px 24px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .rail::after {
+      content: "";
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: 1px;
+      background: rgba(255,255,255,.09);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      height: 32px;
+      margin-bottom: 66px;
+      font-size: 14px;
+      font-weight: 650;
+      letter-spacing: .02em;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      position: relative;
+      border: 1px solid rgba(255,255,255,.48);
+      border-radius: 8px;
+    }
+
+    .brand-mark::before,
+    .brand-mark::after {
+      content: "";
+      position: absolute;
+      left: 7px;
+      right: 7px;
+      height: 1px;
+      background: white;
+    }
+    .brand-mark::before { top: 10px; }
+    .brand-mark::after { top: 17px; }
+
+    .rail-eyebrow {
+      color: var(--rail-muted);
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+    }
+
+    .pipeline {
+      position: relative;
+      display: grid;
+      gap: 0;
+      padding-left: 2px;
+    }
+
+    .pipeline::before {
+      content: "";
+      position: absolute;
+      left: 16px;
+      top: 30px;
+      bottom: 30px;
+      width: 1px;
+      background: rgba(255,255,255,.18);
+    }
+
+    .pipe-step {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: 34px 1fr;
+      gap: 14px;
+      min-height: 86px;
+      opacity: .54;
+      transition: opacity .3s ease;
+    }
+
+    .pipe-step.active,
+    .pipe-step.done { opacity: 1; }
+
+    .pipe-dot {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: #2c3833;
+      border: 1px solid rgba(255,255,255,.24);
+      color: var(--rail-muted);
+      font: 650 11px/1 var(--sans);
+      transition: background .3s ease, border-color .3s ease, color .3s ease;
+    }
+
+    .pipe-step.active .pipe-dot {
+      color: white;
+      background: var(--accent);
+      border-color: #7cb095;
+      box-shadow: 0 0 0 5px rgba(74, 133, 104, .18);
+    }
+
+    .pipe-step.done .pipe-dot {
+      background: #dcebe2;
+      color: var(--accent-deep);
+      border-color: transparent;
+    }
+
+    .pipe-copy strong {
+      display: block;
+      font-size: 15px;
+      line-height: 1.3;
+      font-weight: 600;
+      margin: 4px 0 7px;
+    }
+
+    .pipe-copy span {
+      display: block;
+      max-width: 210px;
+      color: var(--rail-muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .local-note {
+      margin-top: auto;
+      padding-top: 22px;
+      border-top: 1px solid rgba(255,255,255,.1);
+      color: var(--rail-muted);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+
+    .local-note strong {
+      color: #edf2ef;
+      font-weight: 550;
+    }
+
+    .workspace {
+      position: relative;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--shell);
+    }
+
+    .topbar {
+      height: 76px;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 30px 0 40px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .crumb {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .top-actions { display: flex; align-items: center; gap: 6px; }
+
+    .icon-button,
+    .quiet-button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 7px;
+      transition: background .18s ease, color .18s ease;
+    }
+
+    .quiet-button {
+      padding: 9px 11px;
+      font-size: 13px;
+    }
+    .quiet-button:hover, .icon-button:hover { background: #ecece6; color: var(--ink); }
+
+    .icon-button {
+      width: 36px;
+      height: 36px;
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+    }
+
+    .screen-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 52px 68px 46px;
+    }
+
+    .screen {
+      display: none;
+      width: min(760px, 100%);
+      margin: 0 auto;
+      animation: enter .28s ease both;
+    }
+    .screen.active { display: block; }
+    @keyframes enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+    .kicker {
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0;
+      max-width: 680px;
+      font-family: var(--serif);
+      font-size: clamp(36px, 3.2vw, 48px);
+      font-weight: 500;
+      letter-spacing: -.035em;
+      line-height: 1.16;
+      text-wrap: balance;
+    }
+
+    .lede {
+      max-width: 625px;
+      margin: 18px 0 32px;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.8;
+      text-wrap: pretty;
+    }
+
+    .field-label {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      font-size: 13px;
+      font-weight: 650;
+    }
+    .field-label span { color: var(--faint); font-size: 12px; font-weight: 400; }
+
+    .url-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-height: 62px;
+      background: var(--paper);
+      border: 1px solid var(--line-strong);
+      border-radius: 11px;
+      box-shadow: 0 2px 0 rgba(34, 42, 38, .03);
+      transition: border-color .18s ease, box-shadow .18s ease;
+    }
+
+    .url-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(52, 117, 88, .12);
+    }
+
+    .paste-glyph {
+      flex: 0 0 auto;
+      width: 49px;
+      color: var(--faint);
+      text-align: center;
+      font-size: 17px;
+    }
+
+    .url-box input {
+      width: 100%;
+      height: 60px;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 15px;
+      padding: 0 18px 0 0;
+    }
+    .url-box input::placeholder { color: #a8aeaa; }
+
+    .recognition {
+      margin-top: 14px;
+      overflow: hidden;
+      max-height: 0;
+      opacity: 0;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      transition: max-height .35s ease, opacity .25s ease, border-color .25s ease;
+    }
+    .recognition.visible {
+      max-height: 360px;
+      opacity: 1;
+      border-color: var(--line);
+      background: rgba(255,255,250,.72);
+    }
+
+    .recognition-head {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-height: 60px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .platform-token {
+      flex: 0 0 auto;
+      width: 36px;
+      height: 36px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: var(--accent-pale);
+      color: var(--accent-deep);
+      font-size: 11px;
+      font-weight: 750;
+      letter-spacing: -.02em;
+    }
+
+    .recognition-head strong { display: block; font-size: 14px; font-weight: 620; }
+    .recognition-head small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .recognized { margin-left: auto; color: var(--accent); font-size: 12px; font-weight: 650; }
+
+    .capabilities { padding: 5px 16px; }
+    .cap-row {
+      display: grid;
+      grid-template-columns: 20px 1fr auto;
+      gap: 8px;
+      align-items: center;
+      min-height: 38px;
+      font-size: 13px;
+      border-bottom: 1px solid #e8e9e3;
+    }
+    .cap-row:last-child { border-bottom: 0; }
+    .cap-check { color: var(--accent); font-weight: 800; }
+    .cap-note { color: var(--faint); font-size: 12px; }
+    .cap-note.action { color: var(--accent); }
+
+    .advanced {
+      margin-top: 16px;
+      border-top: 1px solid var(--line);
+    }
+    .advanced summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 46px;
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .advanced summary::-webkit-details-marker { display: none; }
+    .advanced summary::before { content: "+"; color: var(--accent); font-size: 16px; }
+    .advanced[open] summary::before { content: "−"; }
+
+    .advanced-body {
+      display: grid;
+      gap: 16px;
+      padding: 6px 0 18px;
+    }
+
+    .option-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .toggle {
+      width: 38px;
+      height: 22px;
+      position: relative;
+      border: 0;
+      border-radius: 99px;
+      background: #cdd1ca;
+      transition: background .2s ease;
+    }
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: white;
+      box-shadow: 0 1px 3px rgba(0,0,0,.2);
+      transition: transform .2s ease;
+    }
+    .toggle.on { background: var(--accent); }
+    .toggle.on::after { transform: translateX(16px); }
+
+    .option-copy strong { display: block; font-size: 13px; font-weight: 600; }
+    .option-copy span { display: block; margin-top: 3px; color: var(--faint); font-size: 12px; }
+
+    textarea {
+      width: 100%;
+      min-height: 94px;
+      resize: vertical;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: var(--paper);
+      color: var(--ink);
+      padding: 12px 14px;
+      outline: 0;
+      line-height: 1.6;
+    }
+    textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(52,117,88,.1); }
+
+    .action-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-top: 22px;
+    }
+
+    .primary,
+    .secondary {
+      min-height: 44px;
+      border-radius: 8px;
+      padding: 0 18px;
+      font-size: 14px;
+      font-weight: 620;
+      transition: transform .12s ease, background .18s ease, border-color .18s ease;
+    }
+    .primary { border: 1px solid var(--accent-deep); color: white; background: var(--accent); box-shadow: 0 2px 0 rgba(28,77,53,.2); }
+    .primary:hover { background: var(--accent-deep); }
+    .primary:active, .secondary:active { transform: translateY(1px); }
+    .primary:disabled { cursor: not-allowed; color: #9da39f; background: #dedfd9; border-color: #d1d3cc; box-shadow: none; }
+    .secondary { border: 1px solid var(--line-strong); color: var(--ink); background: transparent; }
+    .secondary:hover { border-color: #9ba29d; background: #efefe9; }
+
+    .micro-link {
+      margin-left: auto;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      text-decoration: underline;
+      text-decoration-color: #b6bbb7;
+      text-underline-offset: 3px;
+    }
+
+    .progress-card {
+      margin-top: 36px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .progress-context {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    .progress-context strong { display: block; font-size: 14px; }
+    .progress-context span { display: block; margin-top: 3px; color: var(--faint); font-size: 12px; }
+
+    .stage-list { padding: 8px 20px 10px; }
+    .stage {
+      position: relative;
+      display: grid;
+      grid-template-columns: 24px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      min-height: 50px;
+      color: var(--faint);
+      border-bottom: 1px solid #ebebe6;
+      font-size: 13px;
+    }
+    .stage:last-child { border-bottom: 0; }
+    .stage-mark {
+      width: 18px;
+      height: 18px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      border: 1px solid var(--line-strong);
+      font-size: 10px;
+    }
+    .stage.active { color: var(--ink); font-weight: 600; }
+    .stage.active .stage-mark { border: 2px solid var(--accent); border-right-color: transparent; animation: spin .8s linear infinite; }
+    .stage.done { color: var(--ink); }
+    .stage.done .stage-mark { color: white; background: var(--accent); border-color: var(--accent); }
+    .stage-state { color: var(--faint); font-size: 12px; font-weight: 400; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .progress-hint { margin: 18px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+    .result-sheet {
+      margin-top: 32px;
+      padding: 28px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      box-shadow: 0 7px 24px rgba(34,43,38,.06);
+    }
+
+    .success-seal {
+      width: 46px;
+      height: 46px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 18px;
+      border-radius: 50%;
+      color: white;
+      background: var(--accent);
+      font-size: 22px;
+    }
+
+    .result-sheet h2,
+    .recovery-card h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 26px;
+      font-weight: 550;
+      letter-spacing: -.02em;
+    }
+
+    .result-sheet > p,
+    .recovery-card > p { margin: 10px 0 20px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+
+    .path-box {
+      padding: 12px 14px;
+      border-left: 2px solid var(--accent);
+      background: #f1f3ee;
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #48524d;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .captured {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .captured span { padding: 6px 9px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: 12px; }
+
+    .recovery-card {
+      margin-top: 34px;
+      padding: 30px;
+      border: 1px solid #e0caa9;
+      background: #fdf9f1;
+    }
+    .recovery-label { color: var(--warn); font-size: 12px; font-weight: 700; letter-spacing: .1em; margin-bottom: 12px; }
+    .remedy { margin: 22px 0; padding: 14px 16px; background: white; border: 1px solid #eadbc3; color: #4e473c; font-size: 13px; line-height: 1.65; }
+    .technical { margin-top: 16px; color: var(--faint); font-size: 12px; }
+    .technical summary { cursor: pointer; }
+    .technical code { display: block; margin-top: 8px; padding: 8px; background: rgba(0,0,0,.04); white-space: normal; }
+
+    .drawer {
+      position: absolute;
+      z-index: 20;
+      top: 0;
+      right: 0;
+      width: 440px;
+      height: 100%;
+      background: var(--paper);
+      border-left: 1px solid var(--line);
+      box-shadow: -18px 0 50px rgba(25,34,29,.13);
+      transform: translateX(104%);
+      transition: transform .28s cubic-bezier(.22,.8,.22,1);
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.open { transform: none; }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 24px 26px; border-bottom: 1px solid var(--line); }
+    .drawer-head h2 { margin: 0; font: 550 22px/1.2 var(--serif); }
+    .drawer-content { padding: 26px; overflow: auto; }
+    .setting-group { margin-bottom: 28px; }
+    .setting-group h3 { margin: 0 0 6px; font-size: 14px; }
+    .setting-group > p { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .setting-item { display: flex; align-items: center; gap: 12px; min-height: 56px; border-top: 1px solid var(--line); }
+    .setting-item strong { display: block; font-size: 13px; font-weight: 600; }
+    .setting-item span { display: block; margin-top: 3px; color: var(--faint); font-size: 12px; }
+    .status-pill { margin-left: auto; flex: 0 0 auto; color: var(--muted) !important; border: 1px solid var(--line); padding: 5px 8px; border-radius: 99px; }
+    .setting-item button { margin-left: auto; border: 0; background: transparent; color: var(--accent); font-size: 12px; }
+    .privacy-box { padding: 14px; background: #eef1ec; color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+    .toast {
+      position: absolute;
+      z-index: 30;
+      left: 50%;
+      bottom: 26px;
+      transform: translate(-50%, 16px);
+      opacity: 0;
+      pointer-events: none;
+      padding: 11px 15px;
+      border-radius: 7px;
+      color: white;
+      background: #222b27;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.2);
+      transition: opacity .2s ease, transform .2s ease;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    .screen-wrap::-webkit-scrollbar,
+    .drawer-content::-webkit-scrollbar { width: 10px; }
+    .screen-wrap::-webkit-scrollbar-thumb,
+    .drawer-content::-webkit-scrollbar-thumb { background: #cfd1cb; border: 3px solid var(--shell); border-radius: 99px; }
+
+    @media (max-width: 1180px) {
+      .app-shell { grid-template-columns: 300px 1fr; }
+      .rail { padding-left: 24px; padding-right: 24px; }
+      .screen-wrap { padding-left: 42px; padding-right: 42px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell" aria-label="Media Inbox Sync 原型">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Media Inbox Sync</div>
+      <div class="rail-eyebrow">本次导入</div>
+      <div class="pipeline" id="pipeline">
+        <div class="pipe-step active" data-pipe="0">
+          <div class="pipe-dot">01</div>
+          <div class="pipe-copy"><strong>来源</strong><span>粘贴小宇宙、B站、YouTube 或网页链接</span></div>
+        </div>
+        <div class="pipe-step" data-pipe="1">
+          <div class="pipe-dot">02</div>
+          <div class="pipe-copy"><strong>内容</strong><span>读取公开信息，并尽力查找官方字幕</span></div>
+        </div>
+        <div class="pipe-step" data-pipe="2">
+          <div class="pipe-dot">03</div>
+          <div class="pipe-copy"><strong>整理</strong><span>保留原文；需要时再生成 AI 知识卡</span></div>
+        </div>
+        <div class="pipe-step" data-pipe="3">
+          <div class="pipe-dot">04</div>
+          <div class="pipe-copy"><strong>入库</strong><span>写入 Vault 中的本地 Markdown</span></div>
+        </div>
+      </div>
+      <div class="local-note"><strong>内容留在你的 Vault</strong><br>本插件不建立云端内容库。账号信息与 API Key 当前保存在插件 data.json 中。</div>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <div class="crumb" id="crumb">导入一条内容</div>
+        <div class="top-actions">
+          <button class="quiet-button" id="recentButton" type="button">最近导入</button>
+          <button class="quiet-button" id="settingsButton" type="button">设置</button>
+          <button class="icon-button" type="button" title="帮助" aria-label="帮助" id="helpButton">?</button>
+        </div>
+      </header>
+
+      <div class="screen-wrap">
+        <section class="screen active" id="importScreen">
+          <div class="kicker">从一个链接开始</div>
+          <h1>把长内容，稳稳放进你的知识库。</h1>
+          <p class="lede">粘贴媒体链接，我们会先告诉你能获取什么，再创建一篇干净、可继续编辑的本地笔记。</p>
+
+          <label class="field-label" for="urlInput">媒体链接 <span>不会自动导入，确认后才开始</span></label>
+          <div class="url-box">
+            <span class="paste-glyph" aria-hidden="true">⌁</span>
+            <input id="urlInput" type="url" autocomplete="off" placeholder="粘贴小宇宙、B站、YouTube 或网页链接…" />
+          </div>
+
+          <div class="recognition" id="recognition" aria-live="polite">
+            <div class="recognition-head">
+              <div class="platform-token" id="platformToken">B站</div>
+              <div><strong id="platformTitle">B站视频</strong><small id="platformDesc">可读取公开视频信息与可用字幕</small></div>
+              <div class="recognized">已识别</div>
+            </div>
+            <div class="capabilities" id="capabilities"></div>
+          </div>
+
+          <details class="advanced" id="advancedOptions">
+            <summary>按需增强这篇笔记</summary>
+            <div class="advanced-body">
+              <div class="option-row">
+                <button class="toggle" id="aiToggle" type="button" role="switch" aria-checked="false"></button>
+                <div class="option-copy"><strong>生成 AI 知识卡</strong><span id="aiStatus">尚未连接 AI；不影响基础导入</span></div>
+              </div>
+              <label class="field-label" for="transcriptInput">手动逐字稿 <span>平台没有字幕时再粘贴</span></label>
+              <textarea id="transcriptInput" placeholder="可留空。粘贴已有逐字稿后，会和媒体信息一起写入笔记。"></textarea>
+            </div>
+          </details>
+
+          <div class="action-row">
+            <button class="primary" id="importButton" type="button" disabled>确认并导入</button>
+            <span id="importHint" style="color:var(--faint);font-size:12px;">先粘贴一个链接</span>
+            <button class="micro-link" id="recoveryDemo" type="button">预览无字幕时的处理</button>
+          </div>
+        </section>
+
+        <section class="screen" id="progressScreen">
+          <div class="kicker">正在处理</div>
+          <h1>这条内容正在沿收件轨道前进。</h1>
+          <p class="lede">可以留在这个页面。我们会逐步显示正在做什么，不会把技术错误直接抛给你。</p>
+          <div class="progress-card">
+            <div class="progress-context">
+              <div class="platform-token" id="progressToken">B站</div>
+              <div><strong id="progressTitle">B站视频</strong><span id="progressUrl">正在准备链接…</span></div>
+            </div>
+            <div class="stage-list" id="stageList">
+              <div class="stage" data-stage="0"><span class="stage-mark">1</span><span>确认来源与链接</span><span class="stage-state">等待</span></div>
+              <div class="stage" data-stage="1"><span class="stage-mark">2</span><span>读取标题、作者与发布时间</span><span class="stage-state">等待</span></div>
+              <div class="stage" data-stage="2"><span class="stage-mark">3</span><span>查找可用字幕或逐字稿</span><span class="stage-state">等待</span></div>
+              <div class="stage" data-stage="3"><span class="stage-mark">4</span><span>写入本地 Markdown</span><span class="stage-state">等待</span></div>
+            </div>
+          </div>
+          <p class="progress-hint" id="progressHint">正在识别链接…</p>
+        </section>
+
+        <section class="screen" id="successScreen">
+          <div class="kicker">导入完成</div>
+          <h1>你的笔记已经就位。</h1>
+          <div class="result-sheet">
+            <div class="success-seal">✓</div>
+            <h2 id="successTitle">已创建一篇媒体笔记</h2>
+            <p>原始内容保持可追溯，你可以现在打开，也可以继续导入下一条。</p>
+            <div class="path-box" id="notePath">Media Inbox/Bilibili/导入的媒体笔记.md</div>
+            <div class="captured" id="captured"><span>媒体信息</span><span>来源链接</span><span>字幕</span></div>
+            <div class="action-row">
+              <button class="primary" id="openNoteButton" type="button">打开笔记</button>
+              <button class="secondary" id="againButton" type="button">再导入一条</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="screen" id="recoveryScreen">
+          <div class="kicker">需要你做一个选择</div>
+          <h1>链接能读取，但暂时没有找到字幕。</h1>
+          <div class="recovery-card">
+            <div class="recovery-label">可恢复，不会丢失已读取内容</div>
+            <h2>先创建基础笔记，是最省心的做法</h2>
+            <p>标题、作者、简介和原链接仍然可以保存。以后拿到逐字稿，再导入同一链接即可更新原笔记。</p>
+            <div class="remedy"><strong>建议：</strong>先创建基础笔记。若你已经有逐字稿，也可以返回并粘贴，内容会一起保存。</div>
+            <div class="action-row">
+              <button class="primary" id="basicNoteButton" type="button">创建基础笔记</button>
+              <button class="secondary" id="pasteTranscriptButton" type="button">返回粘贴逐字稿</button>
+            </div>
+            <details class="technical"><summary>查看技术详情</summary><code>字幕轨为空或当前账号无权读取。生产版本在这里显示可复制的诊断编号，不直接暴露请求堆栈。</code></details>
+          </div>
+        </section>
+      </div>
+
+      <aside class="drawer" id="settingsDrawer" aria-label="设置">
+        <div class="drawer-head"><h2>设置</h2><button class="icon-button" id="closeDrawer" aria-label="关闭设置">×</button></div>
+        <div class="drawer-content">
+          <div class="setting-group">
+            <h3>笔记保存</h3><p>决定导入后的内容放在哪里。</p>
+            <div class="setting-item"><div><strong>Media Inbox</strong><span>按平台自动建立子目录</span></div><button type="button">更改</button></div>
+          </div>
+          <div class="setting-group">
+            <h3>AI 增强</h3><p>可选。未连接时，导入与字幕保存仍然可用。</p>
+            <div class="setting-item"><div><strong>AI 知识卡</strong><span>摘要、章节、金句与追问</span></div><button type="button" id="connectAiButton">连接</button></div>
+          </div>
+          <div class="setting-group">
+            <h3>平台连接</h3><p>只在读取受限字幕时需要，不是导入前提。</p>
+            <div class="setting-item"><div><strong>小宇宙账号</strong><span>用于读取可用的官方逐字稿</span></div><span class="status-pill">未连接</span></div>
+            <div class="setting-item"><div><strong>B站账号</strong><span>用于读取部分视频字幕</span></div><span class="status-pill">未连接</span></div>
+          </div>
+          <div class="setting-group">
+            <h3>隐私</h3>
+            <div class="privacy-box">笔记保存在你的 Vault，本插件不建立云端内容库。敏感配置当前明文存放于插件 data.json，请只在可信设备使用。</div>
+          </div>
+        </div>
+      </aside>
+
+      <aside class="drawer" id="recentDrawer" aria-label="最近导入">
+        <div class="drawer-head"><h2>最近导入</h2><button class="icon-button" id="closeRecent" aria-label="关闭最近导入">×</button></div>
+        <div class="drawer-content">
+          <div style="padding:54px 10px;text-align:center;color:var(--muted);">
+            <div style="font:500 22px/1.4 var(--serif);color:var(--ink);margin-bottom:10px;">这里还很安静</div>
+            <p style="font-size:13px;line-height:1.7;margin:0;">完成第一次导入后，最近创建或更新的笔记会出现在这里。</p>
+          </div>
+        </div>
+      </aside>
+
+      <div class="toast" id="toast" role="status"></div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var state = { platform: null, ai: false, url: "", manualTranscript: "" };
+      var platforms = {
+        bilibili: {
+          token: "B站", title: "B站视频", folder: "Bilibili",
+          desc: "可读取公开视频信息，并查找可用字幕",
+          caps: [["视频标题、UP 主与简介", "自动获取"], ["公开视频字幕", "尽力查找"], ["时间戳回跳", "有字幕时生成"]]
+        },
+        xiaoyuzhou: {
+          token: "小宇宙", title: "小宇宙单集", folder: "Xiaoyuzhou",
+          desc: "可读取单集信息、shownotes 与音频链接",
+          caps: [["标题、主播与 shownotes", "自动获取"], ["官方逐字稿", "账号连接后更完整"], ["音频与发布时间", "自动获取"]]
+        },
+        youtube: {
+          token: "YT", title: "YouTube 视频", folder: "YouTube",
+          desc: "可读取视频公开信息",
+          caps: [["视频标题与频道", "自动获取"], ["公开描述", "自动获取"], ["逐字稿", "可手动补充"]]
+        },
+        web: {
+          token: "WEB", title: "网页", folder: "Web",
+          desc: "可保存页面公开信息与原链接",
+          caps: [["页面标题与描述", "自动获取"], ["原始链接", "自动保存"], ["正文逐字稿", "可手动补充"]]
+        }
+      };
+
+      function $(id) { return document.getElementById(id); }
+
+      function detect(url) {
+        var value = url.toLowerCase();
+        if (!value.trim()) return null;
+        if (value.indexOf("bilibili.com") >= 0 || value.indexOf("b23.tv") >= 0) return "bilibili";
+        if (value.indexOf("xiaoyuzhoufm.com") >= 0) return "xiaoyuzhou";
+        if (value.indexOf("youtube.com") >= 0 || value.indexOf("youtu.be") >= 0) return "youtube";
+        if (/^https?:\/\//.test(value)) return "web";
+        return null;
+      }
+
+      function renderRecognition() {
+        var key = detect(state.url);
+        state.platform = key;
+        var card = $("recognition");
+        var button = $("importButton");
+        if (!key) {
+          card.classList.remove("visible");
+          button.disabled = true;
+          $("importHint").textContent = state.url ? "请粘贴完整的 http(s) 链接" : "先粘贴一个链接";
+          return;
+        }
+        var platform = platforms[key];
+        $("platformToken").textContent = platform.token;
+        $("platformTitle").textContent = platform.title;
+        $("platformDesc").textContent = platform.desc;
+        $("capabilities").innerHTML = platform.caps.map(function (cap) {
+          return '<div class="cap-row"><span class="cap-check">✓</span><span>' + cap[0] + '</span><span class="cap-note">' + cap[1] + '</span></div>';
+        }).join("");
+        card.classList.add("visible");
+        button.disabled = false;
+        $("importHint").textContent = "确认后会写入 Media Inbox/" + platform.folder;
+      }
+
+      function setScreen(id, crumb) {
+        document.querySelectorAll(".screen").forEach(function (screen) { screen.classList.toggle("active", screen.id === id); });
+        $("crumb").textContent = crumb;
+        $("settingsDrawer").classList.remove("open");
+        $("recentDrawer").classList.remove("open");
+      }
+
+      function setPipe(index) {
+        document.querySelectorAll(".pipe-step").forEach(function (step, i) {
+          step.classList.toggle("active", i === index);
+          step.classList.toggle("done", i < index);
+          var dot = step.querySelector(".pipe-dot");
+          dot.textContent = i < index ? "✓" : "0" + (i + 1);
+        });
+      }
+
+      function startImport() {
+        if (!state.platform) return;
+        var platform = platforms[state.platform];
+        $("progressToken").textContent = platform.token;
+        $("progressTitle").textContent = platform.title;
+        $("progressUrl").textContent = state.url;
+        setScreen("progressScreen", "正在导入");
+        setPipe(0);
+        document.querySelectorAll(".stage").forEach(function (stage) {
+          stage.classList.remove("active", "done");
+          stage.querySelector(".stage-state").textContent = "等待";
+          stage.querySelector(".stage-mark").textContent = Number(stage.dataset.stage) + 1;
+        });
+        runStage(0);
+      }
+
+      function runStage(index) {
+        var stages = document.querySelectorAll(".stage");
+        var hints = ["正在确认这是可读取的公开链接…", "正在读取标题、作者与发布时间…", "正在查找字幕；找不到也不会中断基础导入…", "正在把内容写入你的 Vault…"];
+        if (index >= stages.length) {
+          window.setTimeout(showSuccess, 350);
+          return;
+        }
+        var stage = stages[index];
+        stage.classList.add("active");
+        stage.querySelector(".stage-state").textContent = "进行中";
+        $("progressHint").textContent = hints[index];
+        setPipe(Math.min(index, 3));
+        window.setTimeout(function () {
+          stage.classList.remove("active");
+          stage.classList.add("done");
+          stage.querySelector(".stage-mark").textContent = "✓";
+          stage.querySelector(".stage-state").textContent = "完成";
+          runStage(index + 1);
+        }, index === 2 ? 1050 : 760);
+      }
+
+      function showSuccess() {
+        var platform = platforms[state.platform || "web"];
+        $("successTitle").textContent = "已创建一篇" + platform.title + "笔记";
+        $("notePath").textContent = "Media Inbox/" + platform.folder + "/导入的媒体笔记.md";
+        var items = ["媒体信息", "来源链接"];
+        if (state.platform === "bilibili" || state.platform === "xiaoyuzhou" || state.manualTranscript) items.push("字幕 / 逐字稿");
+        if (state.ai) items.push("AI 知识卡");
+        $("captured").innerHTML = items.map(function (item) { return "<span>" + item + "</span>"; }).join("");
+        setPipe(4);
+        setScreen("successScreen", "导入完成");
+      }
+
+      function resetImport(focusTranscript) {
+        setPipe(0);
+        setScreen("importScreen", "导入一条内容");
+        if (!focusTranscript) {
+          state.url = "";
+          state.platform = null;
+          $("urlInput").value = "";
+          renderRecognition();
+          window.setTimeout(function () { $("urlInput").focus(); }, 120);
+        } else {
+          $("advancedOptions").open = true;
+          window.setTimeout(function () { $("transcriptInput").focus(); }, 120);
+        }
+      }
+
+      function showToast(message) {
+        var toast = $("toast");
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(function () { toast.classList.remove("show"); }, 2200);
+      }
+
+      $("urlInput").addEventListener("input", function (event) {
+        state.url = event.target.value.trim();
+        renderRecognition();
+      });
+
+      $("transcriptInput").addEventListener("input", function (event) { state.manualTranscript = event.target.value; });
+
+      $("aiToggle").addEventListener("click", function () {
+        state.ai = !state.ai;
+        this.classList.toggle("on", state.ai);
+        this.setAttribute("aria-checked", String(state.ai));
+        $("aiStatus").textContent = state.ai ? "演示已开启；生产版需先连接兼容接口" : "尚未连接 AI；不影响基础导入";
+      });
+
+      $("importButton").addEventListener("click", startImport);
+      $("againButton").addEventListener("click", function () { resetImport(false); });
+      $("openNoteButton").addEventListener("click", function () { showToast("原型演示：生产版将在 Obsidian 中打开这篇笔记"); });
+      $("recoveryDemo").addEventListener("click", function () { setPipe(2); setScreen("recoveryScreen", "需要处理"); });
+      $("basicNoteButton").addEventListener("click", function () {
+        if (!state.platform) { state.platform = "web"; state.url = "https://example.com/media"; }
+        showSuccess();
+      });
+      $("pasteTranscriptButton").addEventListener("click", function () { resetImport(true); });
+
+      $("settingsButton").addEventListener("click", function () {
+        $("recentDrawer").classList.remove("open");
+        $("settingsDrawer").classList.add("open");
+      });
+      $("closeDrawer").addEventListener("click", function () { $("settingsDrawer").classList.remove("open"); });
+      $("recentButton").addEventListener("click", function () {
+        $("settingsDrawer").classList.remove("open");
+        $("recentDrawer").classList.add("open");
+      });
+      $("closeRecent").addEventListener("click", function () { $("recentDrawer").classList.remove("open"); });
+      $("helpButton").addEventListener("click", function () { showToast("粘贴链接即可开始；账号连接与 AI 都是可选增强"); });
+      $("connectAiButton").addEventListener("click", function () { showToast("原型演示：这里将展开兼容接口配置"); });
+
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          $("settingsDrawer").classList.remove("open");
+          $("recentDrawer").classList.remove("open");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
